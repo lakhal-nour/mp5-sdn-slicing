@@ -1,0 +1,40 @@
+2026-11-22 21:31:21
+Resultats [avec] (mesures cote serveur)
+Slice        Demande      Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------
+Video        6 Mbit/s     0.00           2.05       0.0 %
+IoT          0.5 Mbit/s   0.00           1.11       0.0 %
+Best-effort  20 Mbit/s    0.00           2.24       82.5 %
+
+2026-11-22 21:37:59
+Resultats [avec] (mesures cote serveur)
+Slice        Demande      Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------
+Video        6 Mbit/s     5.98           2.24       0.0 %
+IoT          0.5 Mbit/s   0.50           0.56       0.0 %
+Best-effort  20 Mbit/s    2.77           2.00       82.4 %
+
+2026-11-22 21:47:09
+Resultats [sans] (mesures cote serveur)
+Slice        Demande      Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------
+Video        6 Mbit/s     2.26           2.98       58.5 %
+IoT          0.5 Mbit/s   0.12           5.10       73.4 %
+Best-effort  20 Mbit/s    6.75           2.61       62.7 %
+
+2026-11-23 09:43:23
+Resultats [avec] (mesures cote serveur)
+Slice        Demande      Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------
+Video        6 Mbit/s     5.99           1.94       0.0 %
+IoT          0.5 Mbit/s   0.50           1.14       0.0 %
+Best-effort  20 Mbit/s    2.84           2.39       82.0 %
+
+2026-11-23 09:44:16
+Resultats [sans] (mesures cote serveur)
+Slice        Demande      Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------
+Video        6 Mbit/s     1.96           1.92       64.8 %
+IoT          0.5 Mbit/s   0.16           2.58       64.6 %
+Best-effort  20 Mbit/s    7.18           1.98       61.4 %
+
