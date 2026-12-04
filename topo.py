@@ -25,6 +25,9 @@ Utilisation :
   sudo python3 topo.py mesure5g avec|sans
                               -> lance la 5G, mesure les slices sous congestion, s'arrete.
                                  "sans" : Ryu lance avec SLICING=0 ; "avec" : SLICING=1.
+  sudo python3 topo.py panne5g
+                              -> lance la 5G, coupe le lien s1-s2 de t=10 s a t=20 s pendant
+                                 un ping du robot (Ryu SLICING=1 doit rerouter par s3).
   Pour la 5G : arreter d'abord les services (sudo systemctl stop 'open5gs-*' mongod).
 """
 import os
@@ -116,7 +119,7 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     etiquette = sys.argv[2] if len(sys.argv) > 2 else ""
     avec_controleur = mode != "seul"
-    avec_5g = mode in ("5g", "mesure5g")
+    avec_5g = mode in ("5g", "mesure5g", "panne5g")
     if mode == "mesure5g" and etiquette not in ("avec", "sans"):
         sys.exit("Usage : sudo python3 topo.py mesure5g avec|sans")
     if avec_5g and services_actifs():
@@ -153,6 +156,9 @@ def main():
             ue_ips = cinq_g.demarrer()
             if mode == "mesure5g":
                 lancer_5g.mesurer(net, ue_ips, etiquette, qos_port)
+                return
+            if mode == "panne5g":
+                lancer_5g.panne(net, ue_ips)
                 return
         CLI(net)
     finally:

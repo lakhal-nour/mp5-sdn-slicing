@@ -133,7 +133,8 @@ check("tc : classe 1:a (hexadécimal) = file q9", 9 in tc)
 check("tc : racine 1:fffe ignorée", len(tc) == 3)
 d = diff_tc({0: (5000000, 0, 0)}, {0: (15000000, 0, 4)}, 10)
 check("tc : 10 Mo en 10 s = 8 Mbit/s, 4 rejetés", abs(d[0][0] - 8.0) < 1e-9 and d[0][1] == 4)
-src = open("lancer_5g.py").read()
+import inspect, lancer_5g
+src = inspect.getsource(lancer_5g.mesurer)
 check("tc : divisé par DUREE (%d s de trafic), pas par la durée totale" % DUREE,
       "diff_tc(tc_avant, tc_apres, DUREE)" in src and "t0 = time.time()" not in src)
 

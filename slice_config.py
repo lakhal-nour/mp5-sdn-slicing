@@ -218,3 +218,41 @@ def slice_path(cfg, sl, src_sw, dst_sw):
     if route[0] == dst_sw and route[-1] == src_sw:
         return route[::-1]
     return None
+
+
+# ----------------------------------------------------------------------
+# Pannes de liens : chemin de secours
+# ----------------------------------------------------------------------
+def path_links(path):
+    """[1, 2, 4] -> {frozenset({1, 2}), frozenset({2, 4})} : liens traversés."""
+    return {frozenset(p) for p in zip(path, path[1:])}
+
+
+def candidate_paths(cfg, sl, src_sw, dst_sw):
+    """Chemin de la slice d'abord, puis les autres chemins du fichier qui relient
+    les mêmes switches (dans le bon sens). Liste sans doublon."""
+    out = []
+    preferred = slice_path(cfg, sl, src_sw, dst_sw)
+    if preferred is not None:
+        out.append(preferred)
+    for name in sorted(cfg["paths"]):
+        p = slice_path(cfg, dict(sl, path=name), src_sw, dst_sw)
+        if p is not None and p not in out:
+            out.append(p)
+    return out
+
+
+def choose_path(candidates, down_links):
+    """Premier chemin qui n'utilise aucun lien en panne.
+    Retourne (chemin, repli) : repli = True si ce n'est pas le chemin préféré.
+    (None, True) si tous les chemins sont coupés."""
+    for i, p in enumerate(candidates):
+        if not (path_links(p) & set(down_links)):
+            return p, i > 0
+    return None, True
+
+
+def port_links(links):
+    """{(switch, voisin): port} -> {(switch, port): frozenset({switch, voisin})} :
+    quel lien est derrière chaque port d'un switch."""
+    return {(sw, port): frozenset((sw, nbr)) for (sw, nbr), port in links.items()}

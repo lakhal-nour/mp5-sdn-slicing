@@ -46,8 +46,11 @@ LINKS = {
     (4, 2): 1, (4, 3): 2,
 }
 
+PORT_LINK = slice_config.port_links(LINKS)   # (switch, port) -> lien
+
 DEFAULT_VIA = 2       # chemin unique utilise quand le slicing est desactive
 IDLE_TIMEOUT = 30     # une regle inutilisee pendant 30 s est supprimee
+COOKIE = 0x5d1c       # marque les regles des flux (pour les effacer apres une panne)
 
 
 class SlicingController(app_manager.RyuApp):
@@ -57,9 +60,16 @@ class SlicingController(app_manager.RyuApp):
         super(SlicingController, self).__init__(*args, **kwargs)
         self.datapaths = {}    # numero de switch -> connexion OpenFlow
         self.known_flows = set()
-        # Lecture et validation des slices : si le fichier est incoherent,
-        # une ConfigError arrete le controleur des le demarrage.
-        self.cfg = slice_config.load(CONFIG_FILE)
+        self.down_links = set()  # liens en panne : frozenset({switch, switch})
+        # Lecture et validation des slices (controle d'admission compris) :
+        # si le fichier est refuse, le controleur ne demarre pas.
+        try:
+            self.cfg = slice_config.load(CONFIG_FILE)
+        except slice_config.ConfigError as e:
+            self.logger.error("=== Configuration REFUSEE (%s) : %s ===", CONFIG_FILE, e)
+            self.logger.error("=== Controleur arrete : aucune slice n'est installee ===")
+            sys.stderr.flush()
+            os._exit(1)
         self.hosts = slice_config.hosts_by_ip(self.cfg)
         self.qos_sw, self.qos_port = slice_config.bottleneck(self.cfg)
         self.logger.info("=== Controleur MP5 demarre, slicing %s ===",
@@ -82,11 +92,46 @@ class SlicingController(app_manager.RyuApp):
         self.add_flow(dp, 0, parser.OFPMatch(), actions)
         self.logger.info("Switch s%d connecte", dp.id)
 
-    def add_flow(self, dp, priority, match, actions, idle_timeout=0):
+    def add_flow(self, dp, priority, match, actions, idle_timeout=0, cookie=0):
         ofp, parser = dp.ofproto, dp.ofproto_parser
         inst = [parser.OFPInstructionActions(ofp.OFPIT_APPLY_ACTIONS, actions)]
         dp.send_msg(parser.OFPFlowMod(datapath=dp, priority=priority, match=match,
-                                      instructions=inst, idle_timeout=idle_timeout))
+                                      instructions=inst, idle_timeout=idle_timeout,
+                                      cookie=cookie))
+
+    # ------------------------------------------------------------------
+    # Pannes : un port entre switches tombe ou revient
+    # ------------------------------------------------------------------
+    @set_ev_cls(ofp_event.EventOFPPortStatus, MAIN_DISPATCHER)
+    def on_port_status(self, ev):
+        msg = ev.msg
+        dp, ofp, port = msg.datapath, msg.datapath.ofproto, msg.desc
+        link = PORT_LINK.get((dp.id, port.port_no))
+        if link is None:
+            return          # port vers un hote : on ignore
+        down = (msg.reason == ofp.OFPPR_DELETE or bool(port.state & ofp.OFPPS_LINK_DOWN)
+                or bool(port.config & ofp.OFPPC_PORT_DOWN))
+        if down == (link in self.down_links):
+            return          # deja connu (chaque bout du lien previent)
+        a, b = sorted(link)
+        if down:
+            self.down_links.add(link)
+            self.logger.warning("!!! Lien s%d-s%d EN PANNE : les flux qui l'utilisent sont reroutes", a, b)
+        else:
+            self.down_links.discard(link)
+            self.logger.warning("*** Lien s%d-s%d RETABLI : retour aux chemins normaux", a, b)
+        self.flush_flows()
+
+    def flush_flows(self):
+        """Efface les regles des flux (pas la regle par defaut) dans tous les switches :
+        les paquets suivants reviennent au controleur, qui recalcule les chemins."""
+        for dp in self.datapaths.values():
+            ofp, parser = dp.ofproto, dp.ofproto_parser
+            dp.send_msg(parser.OFPFlowMod(
+                datapath=dp, command=ofp.OFPFC_DELETE, table_id=ofp.OFPTT_ALL,
+                cookie=COOKIE, cookie_mask=0xffffffffffffffff,
+                out_port=ofp.OFPP_ANY, out_group=ofp.OFPG_ANY, match=parser.OFPMatch()))
+        self.known_flows.clear()     # pour journaliser les nouveaux chemins
 
     # ------------------------------------------------------------------
     # 2. Un paquet inconnu arrive (packet-in)
@@ -145,16 +190,23 @@ class SlicingController(app_manager.RyuApp):
         return slice_config.classify_packet(self.cfg, ip.src, ip.dst, ports)
 
     def compute_path(self, src_sw, dst_sw, sl):
+        """Chemin du flux, en evitant les liens en panne. Retourne (chemin, repli)."""
         if src_sw == dst_sw:
-            return [src_sw]
+            return [src_sw], False
         if not SLICING:
-            return [src_sw, DEFAULT_VIA, dst_sw]
-        path = slice_config.slice_path(self.cfg, sl, src_sw, dst_sw)
+            via = [DEFAULT_VIA] + [v for v in (2, 3) if v != DEFAULT_VIA]
+            candidates = [[src_sw, v, dst_sw] for v in via]
+        else:
+            candidates = slice_config.candidate_paths(self.cfg, sl, src_sw, dst_sw)
+            if not candidates:
+                self.logger.warning("Chemin de la slice %s incompatible avec s%d -> s%d, "
+                                    "chemin par defaut utilise", sl["id"], src_sw, dst_sw)
+                candidates = [[src_sw, DEFAULT_VIA, dst_sw]]
+        path, repli = slice_config.choose_path(candidates, self.down_links)
         if path is None:
-            self.logger.warning("Chemin de la slice %s incompatible avec s%d -> s%d, "
-                                "chemin par defaut utilise", sl["id"], src_sw, dst_sw)
-            return [src_sw, DEFAULT_VIA, dst_sw]
-        return path
+            self.logger.warning("Aucun chemin disponible s%d -> s%d (tous les liens en panne)",
+                                src_sw, dst_sw)
+        return path, repli
 
     # ------------------------------------------------------------------
     # Flux IPv4 : classer, choisir chemin et file, installer les regles
@@ -168,7 +220,9 @@ class SlicingController(app_manager.RyuApp):
         sl = self.classify(ip, l4)
         slice_name = sl["id"]
         queue = sl["queue"]
-        path = self.compute_path(src["sw"], dst["sw"], sl)
+        path, repli = self.compute_path(src["sw"], dst["sw"], sl)
+        if path is None:
+            return          # pas de chemin : le paquet est perdu
 
         # Champs qui identifient le flux (le "5-tuple")
         fields = dict(eth_type=ether_types.ETH_TYPE_IP,
@@ -183,11 +237,12 @@ class SlicingController(app_manager.RyuApp):
         if key not in self.known_flows:
             self.known_flows.add(key)
             self.logger.info(
-                "Flux %s -> %s proto %d ports %s => slice %s, chemin %s, file q%d",
+                "Flux %s -> %s proto %d ports %s => slice %s, chemin %s%s, file q%d",
                 ip.src, ip.dst, ip.proto,
                 "%d->%d" % (l4.src_port, l4.dst_port) if l4 is not None else "-",
                 slice_name if SLICING else "AUCUNE (slicing desactive)",
                 "-".join("s%d" % s for s in path),
+                " (SECOURS, panne)" if repli else "",
                 queue if SLICING else 0)
 
         # Installer une regle dans chaque switch du chemin
@@ -207,7 +262,7 @@ class SlicingController(app_manager.RyuApp):
                 actions.append(parser.OFPActionSetQueue(queue))
             actions.append(parser.OFPActionOutput(out_port))
             self.add_flow(sw_dp, 10, parser.OFPMatch(**fields), actions,
-                          idle_timeout=IDLE_TIMEOUT)
+                          idle_timeout=IDLE_TIMEOUT, cookie=COOKIE)
 
         # Renvoyer le premier paquet dans le reseau pour qu'il ne soit pas perdu
         if out_port_here is None:

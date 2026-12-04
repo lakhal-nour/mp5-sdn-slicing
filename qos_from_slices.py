@@ -55,7 +55,12 @@ def main(argv):
     dry = "--dry-run" in argv
     args = [a for a in argv if a != "--dry-run"]
     path = args[0] if args else os.path.join(HERE, "slices.json")
-    cfg = slice_config.load(path)
+    try:
+        cfg = slice_config.load(path)
+    except slice_config.ConfigError as e:
+        print("!!! Refus d'admission (%s) : %s" % (os.path.basename(path), e))
+        print("!!! Aucune file n'est creee.")
+        return 1
     port, cmd = build_command(cfg, args[1] if len(args) > 1 else None)
     if dry:
         print(" ".join(cmd))

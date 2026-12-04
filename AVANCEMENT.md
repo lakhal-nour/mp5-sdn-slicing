@@ -15,9 +15,9 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ vérifié dans Mininet | 2026-12-04 |
 | 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
-| 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
+| 8 | Bonus : panne de s2, refus d'admission | ⏳ code prêt, test de panne à lancer | 2026-12-04 |
 
-**Prochaine étape :** au choix : test ping upf2 → ran pour localiser la latence du robot, ou phase 8 (bonus : panne de s2, refus d'admission).
+**Prochaine étape :** phase 8, test réel de la panne : Ryu `SLICING=1` puis `sudo python3 topo.py panne5g`.
 
 ## Topologie (partie 2)
 
@@ -269,6 +269,27 @@ capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les com
   Lien non saturé : la garantie de débit n'est pas encore testée.
 - Mesures `sans` / `avec` faites (22/22 terminaux) : voir Résultats, partie 2, mesure n°1.
 
+### Phase 8 – Bonus : panne et refus d'admission (2026-12-04)
+**Panne d'un lien (reroutage automatique)**
+- `slice_config.py` : `candidate_paths` (chemin de la slice puis les autres chemins du losange), `choose_path`
+  (premier chemin sans lien en panne), `port_links` (quel lien derrière chaque port).
+- `slicing.py` : écoute les messages « état de port » des switches ; quand un lien entre switches tombe ou revient,
+  efface les règles des flux (marquées par un cookie, la règle par défaut reste) dans tous les switches ; les paquets
+  suivants reviennent à Ryu, qui recalcule les chemins en évitant le lien en panne. Le journal affiche
+  « Lien s1-s2 EN PANNE », puis les flux reroutés « chemin s4-s3-s1 (SECOURS, panne) », puis « RETABLI ».
+- `topo.py panne5g` : ping du robot toutes les 0,2 s pendant 30 s avec le best-effort en fond ; lien s1-s2 coupé de
+  t = 10 s à t = 20 s. Résultat : envoyés / reçus / latence médiane avant, pendant, après, et plus longue coupure.
+- Vérifié sans Mininet : simulation dans le conteneur Ryu avec de faux switches : urllc par s1-s2-s4 → panne →
+  effacement dans les 4 switches → urllc par s1-s3-s4 → retour → s1-s2-s4 ✅.
+
+**Refus d'admission**
+- `slices_refus.json` = `slices.json` + une slice « video4k » (min 2 Mbit/s) : somme des minimums 11,5 > 10.
+- `python3 qos_from_slices.py slices_refus.json --dry-run` → « Refus d'admission … somme des minimums (11.5) >
+  capacité (10) », aucune file créée (code 1).
+- Ryu avec `-e SLICES_FILE=/app/slices_refus.json` → « Configuration REFUSEE … », contrôleur arrêté (vérifié dans
+  le conteneur) ✅.
+- Tests : `test_phase8.py` 24/24 ✅ (et 137 tests des phases précédentes toujours OK).
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
@@ -283,7 +304,9 @@ sudo python3 topo.py          # ou : sudo python3 topo.py seul (sans Ryu)
 Partie 2 avec la 5G (à chaque séance, avant le reste) : `sudo systemctl stop 'open5gs-*' mongod`, puis
 nettoyage → Ryu (`-e SLICING=1` ou `0`) → `sudo python3 topo.py 5g` ou `sudo python3 topo.py mesure5g avec|sans`.
 
-Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py && python3 test_phase7.py`
+Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py && python3 test_phase7.py && python3 test_phase8.py`
+
+Bonus : `sudo python3 topo.py panne5g` (Ryu SLICING=1) ; refus : `python3 qos_from_slices.py slices_refus.json --dry-run`
 
 Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 
