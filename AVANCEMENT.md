@@ -17,7 +17,7 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⏳ scripts prêts, à lancer | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** phase 7, mesures sous congestion : `mesure5g sans` (Ryu SLICING=0) puis `mesure5g avec` (SLICING=1).
+**Prochaine étape :** décider si on refait la mesure avec des demandes ajustées au surcoût GTP-U (voir Résultats, mesure n°1), puis phase 8 (bonus).
 
 ## Topologie (partie 2)
 
@@ -113,13 +113,47 @@ identique à la partie 1 → la configuration par fichier ne change pas le compo
 **Conclusion partie 1 :** sans slicing tout le monde perd ~65 % ; avec slicing, vidéo et IoT
 obtiennent exactement leur débit, le best-effort absorbe la congestion.
 
-### Partie 2 – 5G (à venir, phase 7)
+### Partie 2 – 5G, mesure n°1 (2026-12-04)
 
-| Slice | Sans Ryu | Avec Ryu |
-|---|---|---|
-| embb | | |
-| urllc | | |
-| mmtc | | |
+Sens descendant, 20 s, goulot 10 Mbit/s, 22/22 terminaux connectés. « sans » = Ryu `SLICING=0`, « avec » = `SLICING=1`.
+
+| Slice | Demandé | Sans slicing | Avec slicing |
+|---|---|---|---|
+| embb (téléphone) | 6 Mbit/s | 2,64 Mbit/s – 54,0 % pertes | **5,28 Mbit/s – 0,0 % pertes** |
+| urllc (robot) | 1 Mbit/s | 0,35 Mbit/s – 63,1 % pertes | **0,74 Mbit/s – 12,2 % pertes** |
+| mmtc (20 capteurs) | 20 × 40 kbit/s | 0,32 Mbit/s – 58,3 % pertes | **0,58 Mbit/s – 15,5 % pertes** |
+| best-effort (hbe) | 20 Mbit/s | 6,16 Mbit/s – 68,0 % pertes | 1,51 Mbit/s – 90,9 % pertes |
+| Latence du robot (ping) | | 816,9 ms – 64 % pertes ping | 5 988,4 ms – 21 % pertes ping |
+
+**Ce qui est démontré :** le slicing protège nettement les slices 5G (pertes embb 54 % → 0 %, urllc 63 % → 12 %,
+mmtc 58 % → 15,5 %) et c'est le best-effort qui absorbe la congestion (68 % → 91 % de pertes), comme en partie 1.
+
+**Pourquoi il reste des pertes avec le slicing (analyse des rapports bruts iperf3 de la mesure « avec ») :**
+
+1. *Surcoût du tunnel GTP-U (calculé).* Les files garantissent un débit **sur le fil**, en-têtes compris. Chaque
+   paquet 5G porte ~86 octets en plus (IP/UDP intérieur, GTP-U + extension, IP/UDP extérieur, Ethernet). C'est peu pour
+   la vidéo (paquets de 1 348 o) mais énorme pour les petits paquets :
+
+   | Slice | Taille utile | Taille sur le fil | Demandé (utile) | Demandé sur le fil | Minimum garanti |
+   |---|---|---|---|---|---|
+   | embb | 1 348 o | ~1 434 o (× 1,06) | 6 Mbit/s | ~6,4 Mbit/s | 6 |
+   | urllc | 200 o | ~286 o (× 1,43) | 1 Mbit/s | ~1,4 Mbit/s | 1 |
+   | mmtc | 100 o | ~186 o (× 1,86) | 0,8 Mbit/s | ~1,5 Mbit/s | 1 |
+
+   → chaque slice 5G demande **plus que sa garantie** ; l'excédent doit être emprunté, et il n'y a que 0,5 Mbit/s
+   libre (10 − 9,5), partagé aussi avec le best-effort. Erreur de dimensionnement du scénario, pas du slicing.
+2. *Latence du robot (conséquence de 1).* La file q1 reçoit ~1,4 Mbit/s pour ~1 Mbit/s de service : elle se remplit
+   et chaque paquet (y compris les pings) attend plusieurs secondes avant de sortir (« bufferbloat »). Sans slicing,
+   la file unique se vide à 10 Mbit/s : attente plus courte (817 ms) mais 64 % des pings perdus. Le slicing isole bien :
+   la surcharge du robot reste dans sa file et ne gêne pas la vidéo.
+3. *Débit total inférieur à 10 Mbit/s (non expliqué, à vérifier).* Pendant la congestion, la somme reçue sur le fil
+   est ~8,3 Mbit/s (embb ~5,1, urllc ~0,9, mmtc ~1,0, best-effort ~1,3). La vidéo reçoit moins que ses 6 Mbit/s mais
+   ne perd presque rien (1 paquet sur 11 127) : ses paquets sont retardés, puis la file se vide à 7–9 Mbit/s
+   quand le best-effort s'arrête (3 dernières secondes). Hypothèses : imprécision de HTB avec beaucoup de petits
+   paquets dans une VM, ou limite de traitement de UERANSIM dans ran. À vérifier avec `tc -s class show dev s1-eth1`.
+
+**Piste (non réalisée) :** refaire la mesure avec des demandes qui tiennent dans les garanties sur le fil
+(ex. urllc 0,6 Mbit/s, capteurs 20 × 20 kbit/s, vidéo 5,5 Mbit/s), et relever les compteurs `tc` par file.
 
 ## Journal
 
@@ -183,7 +217,7 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
   → Ryu reconnaît la slice par l'UPF d'origine et envoie l'urllc par le chemin rapide (théorie : 4 × 10 ms
   ≈ 40 ms contre 4 × 2 ms ≈ 8 ms, plus le traitement 5G). Le 1er ping est plus lent : installation des règles par Ryu.
   Lien non saturé : la garantie de débit n'est pas encore testée.
-- Reste à faire : `mesure5g sans` (Ryu SLICING=0) puis `mesure5g avec` (SLICING=1).
+- Mesures `sans` / `avec` faites (22/22 terminaux) : voir Résultats, partie 2, mesure n°1.
 
 ## Comment relancer
 
@@ -209,3 +243,4 @@ Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 - NAT, iptables et sysctl ne survivent pas au redémarrage.
 - Isolation « douce » dans le transport (liens partagés, seule la file du goulot réserve du débit).
 - La comparaison « sans / avec » ne sépare pas l'effet de la QoS seule de celui du slicing complet.
+- Les garanties HTB s'appliquent sur le fil : le surcoût GTP-U (jusqu'à × 1,9 pour les petits paquets) doit être prévu dans les minimums.
