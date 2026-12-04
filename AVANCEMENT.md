@@ -12,12 +12,12 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 2 | 5G seule hors Mininet | ✅ | |
 | 3 | Configurations 5G pour Mininet (`5g/gen_5g_configs.py`) | ✅ | 2026-12-04 |
 | 4 | Nouvelle topologie `topo.py` (ran, upf1-3, cp, srv, hbe) | ✅ | 2026-12-04 |
-| 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ (tests unitaires) | 2026-12-04 |
-| 6 | Files HTB générées depuis `slices.json` | ✅ (tests unitaires) | 2026-12-04 |
+| 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ vérifié dans Mininet | 2026-12-04 |
+| 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⬜ | |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** vérifier en vrai les phases 5-6 (Ryu + `topo.py` : pingAll 0 %, 5 files dans `ovs-vsctl list queue`), puis phase 7 (5G dans Mininet + mesures).
+**Prochaine étape :** phase 7 (lancer Open5GS + UERANSIM dans les hôtes Mininet, saturer le lien avec hbe, mesurer sans Ryu / avec Ryu).
 
 ## Résultats
 
@@ -63,7 +63,7 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - `slice_config.py` : classification par IP (UPF, cp, plage des UE) puis port ; IP d'UE → UPF qui sert sa plage ; validation renforcée.
 - `slicing.py` : plus d'hôtes en dur, tout est lu dans le fichier de slices.
 - Tests : `test_slices.py` 12/12, `test_step2.py` 15/15, `test_phase5.py` 38/38 ✅.
-- Reste à faire : pingAll avec Ryu sur la nouvelle topologie.
+- Vérifié dans Mininet avec Ryu : pingAll 0 % (7 hôtes, classement et chemins installés par Ryu, proxy ARP) ✅.
 
 ### Phase 6 – Files HTB (2026-12-04)
 - `qos_from_slices.py` : lit et valide le fichier de slices, crée une file HTB par slice sur le port du goulot
@@ -72,7 +72,10 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - `topo.py` l'appelle à la place de `qos.sh` (port lu dans `slices.json`). `qos.sh` et `topo_v1.py` inchangés.
 - Avec `slices_v1.json`, le générateur reproduit exactement `qos.sh` (s4-eth3, 3 files).
 - Tests : 12/12, 15/15, 38/38, `test_phase6.py` 13/13 ✅.
-- Reste à faire : `sudo ovs-vsctl list queue` pendant que `topo.py` tourne (5 files attendues).
+- Vérifié dans Mininet : « 5 files creees sur s1-eth1 », `ovs-vsctl list queue` montre 5 files ✅.
+- Ce que ça ne prouve pas encore : la garantie de débit (lien non saturé par un ping) ni le vrai trafic 5G → phase 7.
+- Problème rencontré : `list queue` vide et « Unable to contact the remote controller » → Ryu avait été tué par
+  un `sudo mn -c` lancé après lui. Solution : nettoyer d'abord, puis lancer Ryu, puis `topo.py`.
 
 ## Comment relancer
 
