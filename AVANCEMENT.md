@@ -17,7 +17,7 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⏳ scripts prêts, à lancer | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** phase 7, premier lancement : `sudo python3 topo.py 5g` (vérifier que les 22 UE ont leur adresse), puis `mesure5g sans` et `mesure5g avec`.
+**Prochaine étape :** phase 7, mesures sous congestion : `mesure5g sans` (Ryu SLICING=0) puis `mesure5g avec` (SLICING=1).
 
 ## Topologie (partie 2)
 
@@ -138,7 +138,21 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - 1er lancement (2026-12-04) : topologie, Ryu, 5 files et pingAll 0 % OK ; arrêt sur « MongoDB ne démarre pas ».
   Cause : MongoDB était prêt en 1 s, mais dans un hôte Mininet (pseudo-terminal) mongosh colore sa réponse
   et le test « la sortie finit par 1 » échouait. Correction : on lit le code de retour de mongosh (RC=0).
-- Reste à faire : premier lancement réel, puis les deux mesures.
+- 2e lancement (2026-12-04, Ryu SLICING=1, `topo.py 5g`) ✅ : 22 abonnés inscrits, PFCP SMF↔3 UPF OK,
+  NG Setup gNB↔AMF OK, **21/22 terminaux connectés** (embb 10.45.0.2, urllc 10.46.0.2, mmtc 19/20 en 10.47.0.x).
+  Le capteur IMSI …115 est resté en « service limité » : il a classé l'antenne « acceptable » au lieu de
+  « convenable » (course au démarrage de UERANSIM, 1 cas sur 22), pas une erreur de configuration.
+- Ping de bout en bout srv → UPF → tunnel GTP-U → ran → terminal, 0 % de pertes :
+
+  | Terminal | Slice | Chemin (Ryu) | 1er ping | Pings suivants | Moyenne (3 pings) |
+  |---|---|---|---|---|---|
+  | téléphone 10.45.0.2 | embb | s3 (10 ms/lien) | 85,1 ms | 50,9 / 44,8 ms | 60,3 ms |
+  | robot 10.46.0.2 | urllc | s2 rapide (2 ms/lien) | 37,1 ms | 22,2 / 14,5 ms | 24,6 ms |
+
+  → Ryu reconnaît la slice par l'UPF d'origine et envoie l'urllc par le chemin rapide (théorie : 4 × 10 ms
+  ≈ 40 ms contre 4 × 2 ms ≈ 8 ms, plus le traitement 5G). Le 1er ping est plus lent : installation des règles par Ryu.
+  Lien non saturé : la garantie de débit n'est pas encore testée.
+- Reste à faire : `mesure5g sans` (Ryu SLICING=0) puis `mesure5g avec` (SLICING=1).
 
 ## Comment relancer
 
