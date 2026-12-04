@@ -66,6 +66,37 @@ le trafic traverse le réseau (chemin + file), en reconnaissant l'UPF d'origine.
 | control | signalisation gNB ↔ AMF | IP cp | **s2 rapide** | q3 : 0,5 à 1 Mbit/s |
 | best-effort | hbe (le perturbateur) | tout le reste | s3 | q4 : 1 à 3 Mbit/s |
 
+## QoS ou slicing : quelle différence ?
+
+**La QoS est un outil ; le slicing est une organisation de tout le réseau, qui utilise la QoS comme l'un de ses outils.**
+
+- **QoS** : agit sur **un lien** ; trie les paquets dans des files et donne à chaque file un débit ou une
+  priorité. Elle ne sait pas à qui appartient le trafic. Nos 5 files HTB sur `s1-eth1`, seules, c'est de la QoS.
+- **Slicing** : découpe **tout le réseau de bout en bout** en réseaux logiques, chacun avec son identité,
+  ses ressources réservées et ses règles. Dans ce projet, une slice c'est :
+
+| Élément | Où | Rôle |
+|---|---|---|
+| Identité de la slice (SST, S-NSSAI) liée à l'abonnement | Open5GS | **qui** fait partie de la slice |
+| UPF dédié + plage d'adresses dédiée | Open5GS (SMF) | cœur réseau séparé par slice |
+| Reconnaissance de la slice par son UPF | Ryu | le transport sait à quelle slice appartient un paquet |
+| **Chemin** propre (s2 ou s3) | Ryu | ressources séparées dans le réseau de transport |
+| **File** réservée sur le goulot | OVS (HTB) | ← la QoS intervient ici |
+| Contrôle d'admission (somme des min ≤ 10 Mbit/s) | `slice_config.py` | refuser une slice si les garanties ne peuvent pas toutes être tenues |
+
+Dans nos mesures :
+- **« sans »** (Ryu `SLICING=0`) : ni QoS ni slicing, une seule file pour tout le monde (réseau classique) ;
+- **« avec »** (Ryu `SLICING=1`) : slicing complet, qui **s'appuie** sur la QoS au goulot et y ajoute
+  l'identité 5G, des UPF séparés, des chemins séparés et le contrôle d'admission.
+
+La comparaison montre « slicing contre rien » ; elle ne sépare pas la part due aux files (QoS) de celle due
+au reste. Un 3e mode « QoS seule » (mêmes files, même chemin pour tous) permettrait de le faire : on
+s'attendrait à ce que la QoS seule protège les **débits**, mais que seule le slicing améliore la **latence**
+du robot (chemin rapide réservé). Non réalisé, piste d'amélioration.
+
+**Limite :** isolation « douce » dans le transport : les slices partagent les liens, seule la file du goulot
+leur réserve de la bande passante (un opérateur utiliserait des liens/VLAN dédiés, des réservations partout).
+
 ## Résultats
 
 ### Partie 1 – lien de 10 Mbit/s saturé (20 Mbit/s de best-effort), 15 s, mesures côté serveur
@@ -176,3 +207,5 @@ Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 - Pas de vraie radio (UERANSIM simule gNB et UE).
 - Seul le sens descendant (vers ran) est garanti par les files HTB.
 - NAT, iptables et sysctl ne survivent pas au redémarrage.
+- Isolation « douce » dans le transport (liens partagés, seule la file du goulot réserve du débit).
+- La comparaison « sans / avec » ne sépare pas l'effet de la QoS seule de celui du slicing complet.
