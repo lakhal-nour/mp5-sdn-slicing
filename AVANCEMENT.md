@@ -17,7 +17,7 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** refaire `mesure5g avec` pour expliquer la latence du robot, puis phase 8 (bonus : panne de s2, refus d'admission).
+**Prochaine étape :** au choix : test ping upf2 → ran pour localiser la latence du robot, ou phase 8 (bonus : panne de s2, refus d'admission).
 
 ## Topologie (partie 2)
 
@@ -149,7 +149,16 @@ dans les deux cas : la différence vient uniquement de la répartition.
   1er ping d'un nouveau flux attend l'installation des règles par Ryu, ce qui gonfle la moyenne. À vérifier en
   relevant aussi min et max.
 - *Correction (2026-12-04)* : les compteurs tc sont maintenant divisés par les 20 s de trafic ; la mesure enregistre
-  chaque ping du robot (moyenne, médiane, min, max, 1er ping). `test_phase7.py` 59/59 ✅. À refaire : `mesure5g avec`.
+  chaque ping du robot (moyenne, médiane, min, max, 1er ping). `test_phase7.py` 59/59 ✅.
+
+**Mesure n°3, « avec » seulement (2026-12-04)** : embb 5,46 Mbit/s – 0 % ; urllc 0,60 – 0 % ; mmtc 0,40 – 0 %
+(20/20) ; best-effort 2,13 – 87,3 %. Latence du robot : moyenne 83,1 ms, **médiane 77,5 ms**, min 14,8, max 221,0,
+1er ping 221 ms, 0 % de pings perdus. Pings (ms) : 221 84 76 68 92 119 19 19 15 56 98 80 159 60.
+- La piste « seul le 1er ping est lent (installation des règles par Ryu) » est **réfutée** : le retard dure toute la congestion.
+- Par rapport à « sans » (849 ms, 29 % perdus) : latence ÷ 10 et plus aucune perte, mais loin des ~15 ms à vide.
+- Deux suspects : la file q1 au goulot, ou la simulation 5G (UERANSIM traite chaque paquet en espace utilisateur dans
+  une VM très chargée). Trois pings à 15–19 ms montrent que le chemin réseau peut être rapide : plutôt le 2e suspect.
+- Test proposé : pendant la congestion, ping upf2 → ran (classé urllc : même file q1, même chemin, mais sans UERANSIM).
 
 ### Partie 2 – 5G, mesure n°1 : scénario mal dimensionné (2026-12-04)
 
