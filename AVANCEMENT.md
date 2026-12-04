@@ -13,11 +13,11 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 3 | Configurations 5G pour Mininet (`5g/gen_5g_configs.py`) | ✅ | 2026-12-04 |
 | 4 | Nouvelle topologie `topo.py` (ran, upf1-3, cp, srv, hbe) | ✅ | 2026-12-04 |
 | 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ (tests unitaires) | 2026-12-04 |
-| 6 | Files HTB générées depuis `slices.json` | ⬜ | |
+| 6 | Files HTB générées depuis `slices.json` | ✅ (tests unitaires) | 2026-12-04 |
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⬜ | |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** phase 6 (créer les 5 files q0–q4 sur `s1-eth1` depuis `slices.json`).
+**Prochaine étape :** vérifier en vrai les phases 5-6 (Ryu + `topo.py` : pingAll 0 %, 5 files dans `ovs-vsctl list queue`), puis phase 7 (5G dans Mininet + mesures).
 
 ## Résultats
 
@@ -65,6 +65,15 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - Tests : `test_slices.py` 12/12, `test_step2.py` 15/15, `test_phase5.py` 38/38 ✅.
 - Reste à faire : pingAll avec Ryu sur la nouvelle topologie.
 
+### Phase 6 – Files HTB (2026-12-04)
+- `qos_from_slices.py` : lit et valide le fichier de slices, crée une file HTB par slice sur le port du goulot
+  (`s1-eth1`), plafond 10 Mbit/s ; `--dry-run` affiche la commande sans rien créer.
+- Files créées : q0 embb 6-10, q1 urllc 1-2, q2 mmtc 1-2, q3 control 0,5-1, q4 best-effort 1-3 Mbit/s.
+- `topo.py` l'appelle à la place de `qos.sh` (port lu dans `slices.json`). `qos.sh` et `topo_v1.py` inchangés.
+- Avec `slices_v1.json`, le générateur reproduit exactement `qos.sh` (s4-eth3, 3 files).
+- Tests : 12/12, 15/15, 38/38, `test_phase6.py` 13/13 ✅.
+- Reste à faire : `sudo ovs-vsctl list queue` pendant que `topo.py` tourne (5 files attendues).
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
@@ -76,7 +85,9 @@ sudo ovs-vsctl --all destroy qos -- --all destroy queue
 docker run --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py 2>&1 | tee ~/sdn/ryu.log
 sudo python3 topo.py          # ou : sudo python3 topo.py seul (sans Ryu)
 ```
-Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py`
+Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py`
+
+Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 
 ## Limites (à écrire dans le rapport)
 - Pas de vraie radio (UERANSIM simule gNB et UE).

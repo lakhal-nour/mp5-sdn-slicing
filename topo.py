@@ -13,7 +13,8 @@ MP5 - Partie 2 (SDN + 5G) : topologie Mininet.
 
   Chemin rapide     : s1 - s2 - s4 (2 ms par lien)
   Chemin secondaire : s1 - s3 - s4 (10 ms par lien)
-  Goulot            : lien s1 -> ran (s1-eth1), 10 Mbit/s, files HTB (sens descendant)
+  Goulot            : lien s1 -> ran (s1-eth1), 10 Mbit/s, une file HTB par slice
+                      (qos_from_slices.py, d'apres slices.json ; sens descendant)
 
 Utilisation :
   sudo python3 topo.py        -> avec Ryu (lance avant), ouvre l'invite mininet>
@@ -25,6 +26,10 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import slice_config
+from qos_from_slices import port_name
+
 from mininet.cli import CLI
 from mininet.link import TCLink
 from mininet.log import info, setLogLevel
@@ -32,7 +37,7 @@ from mininet.net import Mininet
 from mininet.node import OVSKernelSwitch, RemoteController
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-QOS_PORT = "s1-eth1"    # goulot : s1 -> ran
+SLICES_FILE = os.path.join(HERE, "slices.json")
 
 # nom, IP, switch, port du switch. Dernier octet de la MAC = dernier octet de l'IP.
 # Les numeros de port sont fixes : slicing.py en dependra.
@@ -92,6 +97,7 @@ def preparer_hotes(net):
 
 
 def main():
+    qos_port = port_name(slice_config.load(SLICES_FILE))   # goulot : s1-eth1
     avec_controleur = not (len(sys.argv) > 1 and sys.argv[1] == "seul")
 
     net = build(avec_controleur)
@@ -108,7 +114,8 @@ def main():
             net.configLinkStatus("s1", "s3", "down")
             info("*** Mode seul : pas de controleur, lien s1-s3 coupe (pas de boucle)\n")
 
-        subprocess.call(["bash", os.path.join(HERE, "qos.sh"), QOS_PORT])
+        # Files HTB generees depuis slices.json (une par slice)
+        subprocess.call([sys.executable, os.path.join(HERE, "qos_from_slices.py"), SLICES_FILE])
         preparer_hotes(net)
 
         info("*** Test de connectivite\n")
@@ -117,7 +124,7 @@ def main():
             info("!!! Connectivite incomplete (%.0f %% de pertes)\n" % pertes)
         CLI(net)
     finally:
-        subprocess.call("ovs-vsctl --if-exists clear port %s qos" % QOS_PORT, shell=True)
+        subprocess.call("ovs-vsctl --if-exists clear port %s qos" % qos_port, shell=True)
         net.stop()
         subprocess.call("ovs-vsctl --all destroy qos -- --all destroy queue", shell=True)
 
