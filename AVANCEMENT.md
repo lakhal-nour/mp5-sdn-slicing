@@ -15,9 +15,9 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ vérifié dans Mininet | 2026-12-04 |
 | 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
-| 8 | Bonus : panne de s2, refus d'admission | ⏳ code prêt, test de panne à lancer | 2026-12-04 |
+| 8 | Bonus : panne de s2, refus d'admission | ✅ | 2026-12-04 |
 
-**Prochaine étape :** phase 8, test réel de la panne : Ryu `SLICING=1` puis `sudo python3 topo.py panne5g`.
+**Prochaine étape :** toutes les phases sont faites. Reste : rédiger le rapport (résultats, QoS vs slicing, limites).
 
 ## Topologie (partie 2)
 
@@ -281,6 +281,17 @@ capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les com
   t = 10 s à t = 20 s. Résultat : envoyés / reçus / latence médiane avant, pendant, après, et plus longue coupure.
 - Vérifié sans Mininet : simulation dans le conteneur Ryu avec de faux switches : urllc par s1-s2-s4 → panne →
   effacement dans les 4 switches → urllc par s1-s3-s4 → retour → s1-s2-s4 ✅.
+- **Test réel dans Mininet (2026-12-04, Ryu SLICING=1, best-effort 20 Mbit/s en fond)** ✅ :
+
+  | Phase | Envoyés | Reçus | Latence médiane |
+  |---|---|---|---|
+  | avant (chemin rapide s2) | 50 | 50 | 11,1 ms |
+  | pendant la panne (secours s3) | 50 | 49 | 42,5 ms |
+  | après retour du lien | 50 | 50 | 12,4 ms |
+
+  Plus longue coupure : **0,2 s** (1 ping perdu sur 150). Ryu reroute le robot par s3 dès la panne (latence
+  ~11 → ~43 ms, cohérent avec 2 ms/lien contre 10 ms/lien) puis le remet sur s2 au retour du lien. Sans cette
+  détection, le robot aurait été coupé pendant les 10 s de la panne.
 
 **Refus d'admission**
 - `slices_refus.json` = `slices.json` + une slice « video4k » (min 2 Mbit/s) : somme des minimums 11,5 > 10.
