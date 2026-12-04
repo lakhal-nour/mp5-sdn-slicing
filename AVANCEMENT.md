@@ -19,6 +19,53 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 
 **Prochaine étape :** phase 7 (lancer Open5GS + UERANSIM dans les hôtes Mininet, saturer le lien avec hbe, mesurer sans Ryu / avec Ryu).
 
+## Topologie (partie 2)
+
+```
+                                  Ryu (contrôleur, hors Mininet)
+                                  décide chemin + file pour chaque flux
+                                     ¦  OpenFlow (port 6653)
+            ┌------------------------┼---------------------┐
+            ¦                        ¦                     ¦
+                       ┌──── s2 ────┐        chemin RAPIDE (2 ms par lien)
+                       │            │
+  ┌──────┐  GOULOT     │            │                ┌── srv   10.0.0.4   serveur de mesure
+  │ ran  │ 10 Mbit/s ┌─┴─┐        ┌─┴─┐              ├── upf1  10.0.0.11  UPF slice embb
+  │10.0.0.1├─────────┤ s1├        ┤ s4├──────────────├── upf2  10.0.0.12  UPF slice urllc
+  │gNB+UE│  ▲        └─┬─┘        └─┬─┘              ├── upf3  10.0.0.13  UPF slice mmtc
+  └──────┘  │          │            │                ├── cp    10.0.0.20  AMF, SMF... + MongoDB
+            │          └──── s3 ────┘                └── hbe   10.0.0.30  trafic parasite
+            │                       chemin SECONDAIRE (10 ms par lien)
+     5 files HTB ici
+     (s1-eth1, sens s1 → ran)
+```
+
+- **ran** (gauche) : le « terrain » : gNB simulée + tous les terminaux (téléphone, robot, 20 capteurs).
+- **s4** (droite) : le cœur 5G et « Internet » : UPF, plan de contrôle (cp), serveur, perturbateur (hbe).
+- **Losange** s1–s2–s4 / s1–s3–s4 : deux chemins possibles ; Ryu choisit lequel pour chaque slice.
+- **Goulot** s1 → ran (10 Mbit/s) : là où tout le monde se dispute la bande passante → les 5 files.
+
+Exemple (sens descendant) : le téléphone (UE 10.45.0.2) regarde une vidéo venant de srv.
+
+```
+ srv ──► upf1 ════ tunnel GTP-U (UDP 2152) ════► ran ──► téléphone (10.45.0.2)
+ 10.0.0.4  10.0.0.11                             10.0.0.1
+           └─ en-tête extérieur : « de 10.0.0.11 vers 10.0.0.1 »
+
+ Ryu voit « source 10.0.0.11 = upf1 » → slice embb → chemin s4 → s3 → s1 → file q0 (6 Mbit/s garantis)
+```
+
+Open5GS décide **qui** est dans quelle slice (abonnement SST/DNN → UPF) ; Ryu décide **comment**
+le trafic traverse le réseau (chemin + file), en reconnaissant l'UPF d'origine.
+
+| Slice | Qui | Ryu la reconnaît par | Chemin | File sur le goulot |
+|---|---|---|---|---|
+| embb | téléphone (vidéo) | IP upf1 (ou UE 10.45.x.x) | s3 | q0 : 6 à 10 Mbit/s |
+| urllc | robot | IP upf2 (ou UE 10.46.x.x) | **s2 rapide** | q1 : 1 à 2 Mbit/s |
+| mmtc | 20 capteurs | IP upf3 (ou UE 10.47.x.x) | s3 | q2 : 1 à 2 Mbit/s |
+| control | signalisation gNB ↔ AMF | IP cp | **s2 rapide** | q3 : 0,5 à 1 Mbit/s |
+| best-effort | hbe (le perturbateur) | tout le reste | s3 | q4 : 1 à 3 Mbit/s |
+
 ## Résultats
 
 ### Partie 1 – lien de 10 Mbit/s saturé (20 Mbit/s de best-effort), 15 s, mesures côté serveur
