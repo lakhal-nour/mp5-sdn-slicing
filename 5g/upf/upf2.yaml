@@ -1,0 +1,21 @@
+# Genere par gen_5g_configs.py - ne pas modifier a la main
+logger:
+  file:
+    path: /var/log/open5gs/upf2.log
+global:
+  max:
+    ue: 1024
+upf:
+  pfcp:
+    server:
+    - address: 10.0.0.12
+  gtpu:
+    server:
+    - address: 10.0.0.12
+  session:
+  - subnet: 10.46.0.0/16
+    gateway: 10.46.0.1
+  metrics:
+    server:
+    - address: 10.0.0.12
+      port: 9090

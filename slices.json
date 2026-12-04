@@ -1,0 +1,68 @@
+{
+  "link_capacity_mbps": 10,
+  "bottleneck": {"switch": "s1", "port": 1},
+  "hosts": {
+    "ran":  {"ip": "10.0.0.1",  "mac": "00:00:00:00:00:01", "switch": "s1", "port": 1},
+    "srv":  {"ip": "10.0.0.4",  "mac": "00:00:00:00:00:04", "switch": "s4", "port": 3},
+    "upf1": {"ip": "10.0.0.11", "mac": "00:00:00:00:00:0b", "switch": "s4", "port": 4},
+    "upf2": {"ip": "10.0.0.12", "mac": "00:00:00:00:00:0c", "switch": "s4", "port": 5},
+    "upf3": {"ip": "10.0.0.13", "mac": "00:00:00:00:00:0d", "switch": "s4", "port": 6},
+    "cp":   {"ip": "10.0.0.20", "mac": "00:00:00:00:00:14", "switch": "s4", "port": 7},
+    "hbe":  {"ip": "10.0.0.30", "mac": "00:00:00:00:00:1e", "switch": "s4", "port": 8}
+  },
+  "paths": {
+    "fast": ["s1", "s2", "s4"],
+    "secondary": ["s1", "s3", "s4"]
+  },
+  "slices": [
+    {
+      "id": "embb",
+      "description": "Video, 1 telephone (SST 1, DNN embb, upf1)",
+      "sst": 1,
+      "match": {"ip": "10.0.0.11", "subnet": "10.45.0.0/16"},
+      "path": "secondary",
+      "queue": 0,
+      "min_mbps": 6,
+      "max_mbps": 10
+    },
+    {
+      "id": "urllc",
+      "description": "Robot, faible latence (SST 2, DNN urllc, upf2)",
+      "sst": 2,
+      "match": {"ip": "10.0.0.12", "subnet": "10.46.0.0/16"},
+      "path": "fast",
+      "queue": 1,
+      "min_mbps": 1,
+      "max_mbps": 2
+    },
+    {
+      "id": "mmtc",
+      "description": "20 capteurs IoT (SST 3, DNN mmtc, upf3)",
+      "sst": 3,
+      "match": {"ip": "10.0.0.13", "subnet": "10.47.0.0/16"},
+      "path": "secondary",
+      "queue": 2,
+      "min_mbps": 1,
+      "max_mbps": 2
+    },
+    {
+      "id": "control",
+      "description": "Signalisation N2 (gNB <-> AMF sur cp)",
+      "match": {"ip": "10.0.0.20"},
+      "path": "fast",
+      "queue": 3,
+      "min_mbps": 0.5,
+      "max_mbps": 1
+    },
+    {
+      "id": "best-effort",
+      "description": "Tout le reste (hbe)",
+      "match": {},
+      "default": true,
+      "path": "secondary",
+      "queue": 4,
+      "min_mbps": 1,
+      "max_mbps": 3
+    }
+  ]
+}

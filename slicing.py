@@ -2,11 +2,16 @@
 """
 MP5 - SDN & 5G Slicing : controleur Ryu.
 
+Tout est decrit dans le fichier de slices (SLICES_FILE, par defaut slices.json) :
+hotes, goulot, chemins, slices (criteres, file QoS, debits).
+  - partie 2 (5G) : slices.json    + topo.py
+  - partie 1      : slices_v1.json + topo_v1.py
 Pour chaque nouveau flux, le controleur :
-  1. le CLASSE (video, IoT ou best-effort) d'apres ses ports ;
-  2. choisit son CHEMIN (video par s2, le reste par s3) ;
-  3. choisit sa FILE QoS (q0, q1 ou q2) sur le lien vers le serveur ;
+  1. le CLASSE dans une slice : par IP (UPF, cp, plage des UE), sinon par port ;
+  2. choisit son CHEMIN (celui de la slice) ;
+  3. choisit sa FILE QoS sur le lien goulot ;
   4. INSTALLE les regles OpenFlow dans tous les switches du chemin.
+Les IP des UE (10.45/16...) sont envoyees vers l'UPF qui sert leur plage.
 
 Variable d'environnement SLICING :
   SLICING=1 (defaut) : slicing active.
@@ -14,7 +19,12 @@ Variable d'environnement SLICING :
                        (reseau "sans slicing", pour comparer).
 """
 import os
+import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)    # pour que "import slice_config" marche sous ryu-manager
+
+import slice_config
 from ryu.base import app_manager
 from ryu.controller import ofp_event
 from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
@@ -22,18 +32,12 @@ from ryu.lib.packet import arp, ether_types, ethernet, ipv4, packet, tcp, udp
 from ryu.ofproto import ofproto_v1_3
 
 SLICING = os.environ.get("SLICING", "1") != "0"
+CONFIG_FILE = os.environ.get("SLICES_FILE", os.path.join(HERE, "slices.json"))
 
 # ----------------------------------------------------------------------
-# Ce que le controleur sait du reseau (doit correspondre a topo.py)
+# Liens entre switches (losange identique dans les deux parties).
+# Les hotes et le goulot sont lus dans le fichier de slices.
 # ----------------------------------------------------------------------
-# Hotes : adresse IP -> adresse MAC, switch de rattachement, port du switch
-HOSTS = {
-    "10.0.0.1": {"name": "hvid", "mac": "00:00:00:00:00:01", "sw": 1, "port": 1},
-    "10.0.0.2": {"name": "hiot", "mac": "00:00:00:00:00:02", "sw": 1, "port": 2},
-    "10.0.0.3": {"name": "hbe",  "mac": "00:00:00:00:00:03", "sw": 1, "port": 3},
-    "10.0.0.4": {"name": "srv",  "mac": "00:00:00:00:00:04", "sw": 4, "port": 3},
-}
-
 # Liens entre switches : (switch, voisin) -> port de sortie
 LINKS = {
     (1, 2): 4, (1, 3): 5,
@@ -42,19 +46,6 @@ LINKS = {
     (4, 2): 1, (4, 3): 2,
 }
 
-# Slices : switch intermediaire du chemin et numero de file QoS
-SLICES = {
-    "VIDEO": {"via": 2, "queue": 0},   # chemin rapide    s1-s2-s4
-    "IOT":   {"via": 3, "queue": 1},   # chemin secondaire s1-s3-s4
-    "BE":    {"via": 3, "queue": 2},   # chemin secondaire s1-s3-s4
-}
-
-# Regles de classification : port TCP/UDP -> slice
-PORT_VIDEO = 5004
-PORT_IOT = 1883
-
-QOS_SWITCH = 4        # le switch qui porte les files...
-QOS_PORT = 3          # ...sur son port 3 (lien s4 -> serveur)
 DEFAULT_VIA = 2       # chemin unique utilise quand le slicing est desactive
 IDLE_TIMEOUT = 30     # une regle inutilisee pendant 30 s est supprimee
 
@@ -66,8 +57,18 @@ class SlicingController(app_manager.RyuApp):
         super(SlicingController, self).__init__(*args, **kwargs)
         self.datapaths = {}    # numero de switch -> connexion OpenFlow
         self.known_flows = set()
+        # Lecture et validation des slices : si le fichier est incoherent,
+        # une ConfigError arrete le controleur des le demarrage.
+        self.cfg = slice_config.load(CONFIG_FILE)
+        self.hosts = slice_config.hosts_by_ip(self.cfg)
+        self.qos_sw, self.qos_port = slice_config.bottleneck(self.cfg)
         self.logger.info("=== Controleur MP5 demarre, slicing %s ===",
                          "ACTIVE" if SLICING else "DESACTIVE")
+        for s in self.cfg["slices"]:
+            self.logger.info("Slice chargee : %-12s chemin %-9s file q%d  min %s max %s Mbit/s",
+                             s["id"], s["path"], s["queue"], s["min_mbps"], s["max_mbps"])
+        self.logger.info("Fichier %s : %d hotes, files sur s%d port %d",
+                         CONFIG_FILE, len(self.hosts), self.qos_sw, self.qos_port)
 
     # ------------------------------------------------------------------
     # 1. Un switch se connecte : on lui donne la regle par defaut
@@ -77,7 +78,6 @@ class SlicingController(app_manager.RyuApp):
         dp = ev.msg.datapath
         ofp, parser = dp.ofproto, dp.ofproto_parser
         self.datapaths[dp.id] = dp
-        # Regle "table-miss" : tout paquet inconnu est envoye au controleur
         actions = [parser.OFPActionOutput(ofp.OFPP_CONTROLLER, ofp.OFPCML_NO_BUFFER)]
         self.add_flow(dp, 0, parser.OFPMatch(), actions)
         self.logger.info("Switch s%d connecte", dp.id)
@@ -106,22 +106,24 @@ class SlicingController(app_manager.RyuApp):
             return
 
         ip = pkt.get_protocol(ipv4.ipv4)
-        if ip is None or ip.src not in HOSTS or ip.dst not in HOSTS:
-            return      # IPv6, LLDP, adresses inconnues : on ignore
+        if ip is None:
+            return      # IPv6, LLDP : on ignore
+        src = slice_config.locate(self.cfg, ip.src)
+        dst = slice_config.locate(self.cfg, ip.dst)
+        if src is None or dst is None:
+            return      # adresse ni hote ni UE d'une slice : on ignore
 
-        self.handle_ipv4(dp, msg, ip, pkt)
+        self.handle_ipv4(dp, msg, ip, pkt, src, dst)
 
     # ------------------------------------------------------------------
     # ARP : le controleur repond lui-meme (proxy ARP).
-    # La topologie contient une boucle : diffuser les requetes ARP
-    # provoquerait une tempete de diffusion.
     # ------------------------------------------------------------------
     def handle_arp(self, dp, in_port, pkt):
         req = pkt.get_protocol(arp.arp)
-        if req is None or req.opcode != arp.ARP_REQUEST or req.dst_ip not in HOSTS:
+        if req is None or req.opcode != arp.ARP_REQUEST or req.dst_ip not in self.hosts:
             return
         ofp, parser = dp.ofproto, dp.ofproto_parser
-        mac = HOSTS[req.dst_ip]["mac"]
+        mac = self.hosts[req.dst_ip]["mac"]
         rep = packet.Packet()
         rep.add_protocol(ethernet.ethernet(ethertype=ether_types.ETH_TYPE_ARP,
                                            dst=req.src_mac, src=mac))
@@ -134,41 +136,39 @@ class SlicingController(app_manager.RyuApp):
             actions=[parser.OFPActionOutput(in_port)], data=rep.data))
 
     # ------------------------------------------------------------------
-    # Classification : quel type de trafic ?
+    # Classification et routage : deleguees a slice_config (donnees du fichier)
     # ------------------------------------------------------------------
-    @staticmethod
-    def classify(l4):
-        """l4 = en-tete TCP ou UDP du paquet (ou None). Retourne le nom de la slice."""
-        if l4 is not None:
-            ports = (l4.src_port, l4.dst_port)
-            if PORT_VIDEO in ports:
-                return "VIDEO"
-            if PORT_IOT in ports:
-                return "IOT"
-        return "BE"
+    def classify(self, ip, l4):
+        """ip = en-tete IPv4, l4 = en-tete TCP ou UDP (ou None).
+        Retourne la slice (un dict du fichier)."""
+        ports = (l4.src_port, l4.dst_port) if l4 is not None else ()
+        return slice_config.classify_packet(self.cfg, ip.src, ip.dst, ports)
 
-    # ------------------------------------------------------------------
-    # Routage : liste des switches traverses
-    # ------------------------------------------------------------------
-    @staticmethod
-    def compute_path(src_sw, dst_sw, slice_name):
+    def compute_path(self, src_sw, dst_sw, sl):
         if src_sw == dst_sw:
             return [src_sw]
-        via = SLICES[slice_name]["via"] if SLICING else DEFAULT_VIA
-        return [src_sw, via, dst_sw]
+        if not SLICING:
+            return [src_sw, DEFAULT_VIA, dst_sw]
+        path = slice_config.slice_path(self.cfg, sl, src_sw, dst_sw)
+        if path is None:
+            self.logger.warning("Chemin de la slice %s incompatible avec s%d -> s%d, "
+                                "chemin par defaut utilise", sl["id"], src_sw, dst_sw)
+            return [src_sw, DEFAULT_VIA, dst_sw]
+        return path
 
     # ------------------------------------------------------------------
     # Flux IPv4 : classer, choisir chemin et file, installer les regles
     # ------------------------------------------------------------------
-    def handle_ipv4(self, dp, msg, ip, pkt):
+    def handle_ipv4(self, dp, msg, ip, pkt, src, dst):
+        """src, dst : hotes d'ou vient et ou va le paquet (l'UPF pour une IP d'UE)."""
         t = pkt.get_protocol(tcp.tcp)
         u = pkt.get_protocol(udp.udp)
         l4 = t or u
 
-        slice_name = self.classify(l4)
-        queue = SLICES[slice_name]["queue"]
-        src, dst = HOSTS[ip.src], HOSTS[ip.dst]
-        path = self.compute_path(src["sw"], dst["sw"], slice_name)
+        sl = self.classify(ip, l4)
+        slice_name = sl["id"]
+        queue = sl["queue"]
+        path = self.compute_path(src["sw"], dst["sw"], sl)
 
         # Champs qui identifient le flux (le "5-tuple")
         fields = dict(eth_type=ether_types.ETH_TYPE_IP,
@@ -203,7 +203,7 @@ class SlicingController(app_manager.RyuApp):
                 continue
             parser = sw_dp.ofproto_parser
             actions = []
-            if SLICING and sw == QOS_SWITCH and out_port == QOS_PORT:
+            if SLICING and sw == self.qos_sw and out_port == self.qos_port:
                 actions.append(parser.OFPActionSetQueue(queue))
             actions.append(parser.OFPActionOutput(out_port))
             self.add_flow(sw_dp, 10, parser.OFPMatch(**fields), actions,
@@ -214,7 +214,7 @@ class SlicingController(app_manager.RyuApp):
             return
         ofp, parser = dp.ofproto, dp.ofproto_parser
         actions = []
-        if SLICING and dp.id == QOS_SWITCH and out_port_here == QOS_PORT:
+        if SLICING and dp.id == self.qos_sw and out_port_here == self.qos_port:
             actions.append(parser.OFPActionSetQueue(queue))
         actions.append(parser.OFPActionOutput(out_port_here))
         dp.send_msg(parser.OFPPacketOut(

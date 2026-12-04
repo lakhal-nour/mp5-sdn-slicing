@@ -1,0 +1,79 @@
+{
+  "link_capacity_mbps": 10,
+  "bottleneck": {
+    "switch": "s4",
+    "port": 3
+  },
+  "hosts": {
+    "hvid": {
+      "ip": "10.0.0.1",
+      "mac": "00:00:00:00:00:01",
+      "switch": "s1",
+      "port": 1
+    },
+    "hiot": {
+      "ip": "10.0.0.2",
+      "mac": "00:00:00:00:00:02",
+      "switch": "s1",
+      "port": 2
+    },
+    "hbe": {
+      "ip": "10.0.0.3",
+      "mac": "00:00:00:00:00:03",
+      "switch": "s1",
+      "port": 3
+    },
+    "srv": {
+      "ip": "10.0.0.4",
+      "mac": "00:00:00:00:00:04",
+      "switch": "s4",
+      "port": 3
+    }
+  },
+  "paths": {
+    "fast": [
+      "s1",
+      "s2",
+      "s4"
+    ],
+    "secondary": [
+      "s1",
+      "s3",
+      "s4"
+    ]
+  },
+  "slices": [
+    {
+      "id": "video",
+      "description": "Flux vidéo temps réel",
+      "match": {
+        "port": 5004
+      },
+      "path": "fast",
+      "queue": 0,
+      "min_mbps": 6,
+      "max_mbps": 10
+    },
+    {
+      "id": "iot",
+      "description": "Capteurs IoT",
+      "match": {
+        "port": 1883
+      },
+      "path": "secondary",
+      "queue": 1,
+      "min_mbps": 1,
+      "max_mbps": 2
+    },
+    {
+      "id": "best-effort",
+      "description": "Tout le reste",
+      "match": {},
+      "default": true,
+      "path": "secondary",
+      "queue": 2,
+      "min_mbps": 1,
+      "max_mbps": 3
+    }
+  ]
+}

@@ -28,7 +28,7 @@ nettoyer() {
 
 # Lance Ryu en arriere-plan, puis attend qu'il ecoute sur le port 6653.
 lancer_ryu() {
-    docker run -d --rm --name "$NOM" --network host -e SLICING="$1" \
+    docker run -d --rm --name "$NOM" --network host -e SLICING="$1" -e SLICES_FILE=/app/slices_v1.json \
         -v "$DIR":/app ryu-sdn ryu-manager slicing.py >/dev/null || return 1
     for _ in $(seq 1 30); do
         if ss -ltn | grep -q ':6653 '; then
@@ -59,7 +59,7 @@ for MODE in avec sans; do
     nettoyer
     echo "*** Lancement de Ryu (SLICING=$SLICING)"
     lancer_ryu "$SLICING" || exit 1
-    python3 "$DIR/topo.py" test "$MODE" 2>&1 | tee "$LOGS/topo_$MODE.log"
+    python3 "$DIR/topo_v1.py" test "$MODE" 2>&1 | tee "$LOGS/topo_$MODE.log"
     arreter_ryu "$MODE"
 done
 

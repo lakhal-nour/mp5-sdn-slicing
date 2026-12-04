@@ -1,0 +1,21 @@
+# Genere par gen_5g_configs.py - ne pas modifier a la main
+mcc: '999'
+mnc: '70'
+nci: '0x000000010'
+idLength: 32
+tac: 1
+linkIp: 10.0.0.1
+ngapIp: 10.0.0.1
+gtpIp: 10.0.0.1
+amfConfigs:
+- address: 10.0.0.20
+  port: 38412
+slices:
+- sst: 1
+  sd: 1
+- sst: 2
+  sd: 1
+- sst: 3
+  sd: 1
+ignoreStreamIds: true
+cellAccessType: nr

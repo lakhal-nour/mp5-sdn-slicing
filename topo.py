@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-MP5 - SDN & 5G Slicing : topologie Mininet.
+MP5 - Partie 2 (SDN + 5G) : topologie Mininet.
+(La topologie de la partie 1 est conservee dans topo_v1.py.)
 
-  hvid --+                +-- s2 --+
-  hiot --+-- s1 (entree) -+        +-- s4 (sortie) -- srv
-  hbe  --+                +-- s3 --+
+                         +-- s2 --+         +-- srv   10.0.0.4
+  ran --(goulot)-- s1 ---+        +-- s4 ---+-- upf1  10.0.0.11  (embb)
+  10.0.0.1               +-- s3 --+         +-- upf2  10.0.0.12  (urllc)
+  (gNB + UE)                                +-- upf3  10.0.0.13  (mmtc)
+                                            +-- cp    10.0.0.20  (AMF, SMF, ... + MongoDB)
+                                            +-- hbe   10.0.0.30  (trafic de fond)
 
   Chemin rapide     : s1 - s2 - s4 (2 ms par lien)
   Chemin secondaire : s1 - s3 - s4 (10 ms par lien)
-  Goulot            : lien s4 -> srv, 10 Mbit/s, avec 3 files QoS (qos.sh)
+  Goulot            : lien s1 -> ran (s1-eth1), 10 Mbit/s, files HTB (sens descendant)
 
 Utilisation :
-  sudo python3 topo.py              -> ouvre l'invite Mininet (mininet>)
-  sudo python3 topo.py test         -> lance le scenario de test automatique
-  sudo python3 topo.py test avec    -> idem, et etiquette le resultat "avec"
+  sudo python3 topo.py        -> avec Ryu (lance avant), ouvre l'invite mininet>
+  sudo python3 topo.py seul   -> sans controleur : switches "learning" classiques,
+                                 lien s1-s3 coupe pour eviter la boucle du losange.
+                                 Sert a tester la topologie avant la phase 5.
 """
-import json
 import os
 import subprocess
 import sys
-import time
 
 from mininet.cli import CLI
 from mininet.link import TCLink
@@ -29,149 +32,92 @@ from mininet.net import Mininet
 from mininet.node import OVSKernelSwitch, RemoteController
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DUREE = 15  # duree du test en secondes
+QOS_PORT = "s1-eth1"    # goulot : s1 -> ran
 
-# nom, hote, port, options iperf3, debit demande (texte)
-FLUX = [
-    ("Video",       "hvid", 5004, "-u -b 6M",           "6 Mbit/s"),
-    ("IoT",         "hiot", 1883, "-u -b 500K -l 100",  "0.5 Mbit/s"),
-    ("Best-effort", "hbe",  5201, "-u -b 20M",          "20 Mbit/s"),
+# nom, IP, switch, port du switch. Dernier octet de la MAC = dernier octet de l'IP.
+# Les numeros de port sont fixes : slicing.py en dependra.
+HOTES = [
+    ("ran",  "10.0.0.1",  1, 1),
+    ("srv",  "10.0.0.4",  4, 3),
+    ("upf1", "10.0.0.11", 4, 4),
+    ("upf2", "10.0.0.12", 4, 5),
+    ("upf3", "10.0.0.13", 4, 6),
+    ("cp",   "10.0.0.20", 4, 7),
+    ("hbe",  "10.0.0.30", 4, 8),
 ]
 
+# Plages d'adresses des UE -> UPF qui les sert (comme 5g/gen_5g_configs.py)
+ROUTES_UE = [("10.45.0.0/16", "10.0.0.11"),
+             ("10.46.0.0/16", "10.0.0.12"),
+             ("10.47.0.0/16", "10.0.0.13")]
 
-def build():
+
+def mac(ip):
+    return "00:00:00:00:00:%02x" % int(ip.split(".")[-1])
+
+
+def build(avec_controleur):
     net = Mininet(controller=None, switch=OVSKernelSwitch, link=TCLink, build=False)
-    net.addController("c0", controller=RemoteController, ip="127.0.0.1", port=6653)
+    if avec_controleur:
+        net.addController("c0", controller=RemoteController, ip="127.0.0.1", port=6653)
+        opts = {"protocols": "OpenFlow13"}
+    else:
+        opts = {"failMode": "standalone"}   # le switch apprend les MAC tout seul
 
-    hvid = net.addHost("hvid", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
-    hiot = net.addHost("hiot", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
-    hbe = net.addHost("hbe", ip="10.0.0.3/24", mac="00:00:00:00:00:03")
-    srv = net.addHost("srv", ip="10.0.0.4/24", mac="00:00:00:00:00:04")
+    sw = {i: net.addSwitch("s%d" % i, dpid="%016x" % i, **opts) for i in (1, 2, 3, 4)}
 
-    s1, s2, s3, s4 = [net.addSwitch("s%d" % i, dpid="%016x" % i, protocols="OpenFlow13")
-                      for i in (1, 2, 3, 4)]
+    for nom, ip, s, port in HOTES:
+        h = net.addHost(nom, ip=ip + "/24", mac=mac(ip))
+        if nom == "ran":
+            net.addLink(h, sw[s], port2=port)       # goulot : limite par les files HTB
+        else:
+            net.addLink(h, sw[s], port2=port, bw=100)
 
-    # Les numeros de port sont fixes : slicing.py en depend.
-    net.addLink(hvid, s1, port2=1, bw=100)
-    net.addLink(hiot, s1, port2=2, bw=100)
-    net.addLink(hbe, s1, port2=3, bw=100)
-    net.addLink(s1, s2, port1=4, port2=1, bw=100, delay="2ms")     # chemin rapide
-    net.addLink(s2, s4, port1=2, port2=1, bw=100, delay="2ms")
-    net.addLink(s1, s3, port1=5, port2=1, bw=100, delay="10ms")    # chemin secondaire
-    net.addLink(s3, s4, port1=2, port2=2, bw=100, delay="10ms")
-    net.addLink(s4, srv, port1=3)   # goulot : limite a 10 Mbit/s par qos.sh
+    net.addLink(sw[1], sw[2], port1=4, port2=1, bw=100, delay="2ms")    # chemin rapide
+    net.addLink(sw[2], sw[4], port1=2, port2=1, bw=100, delay="2ms")
+    net.addLink(sw[1], sw[3], port1=5, port2=1, bw=100, delay="10ms")   # chemin secondaire
+    net.addLink(sw[3], sw[4], port1=2, port2=2, bw=100, delay="10ms")
     return net
 
 
-def lire_resultat(fichier):
-    """Lit le rapport JSON du serveur iperf3. Retourne (debit Mbit/s, gigue ms, pertes %)."""
-    try:
-        with open(fichier) as f:
-            rapport = json.load(f)
-        fin = rapport["end"]
-        s = fin.get("sum_received") or fin["sum"]
-        # Debit recu : on additionne les octets recus a chaque intervalle.
-        # (Selon la version d'iperf3, le total "sum" du serveur vaut 0 en UDP.)
-        octets = sum(i["sum"]["bytes"] for i in rapport.get("intervals", []))
-        duree = sum(i["sum"]["seconds"] for i in rapport.get("intervals", []))
-        if octets > 0 and duree > 0:
-            debit = octets * 8 / duree / 1e6
-        else:
-            debit = s.get("bits_per_second", 0) / 1e6
-        return debit, s.get("jitter_ms", 0), s.get("lost_percent", 0)
-    except Exception:
-        return None
-
-
-def scenario(net, etiquette, ping_pertes=0.0):
+def preparer_hotes(net):
+    """Reglages reseau des hotes (rien de 5G n'est lance ici : voir phase 7)."""
+    for upf in ("upf1", "upf2", "upf3"):
+        net.get(upf).cmd("sysctl -qw net.ipv4.ip_forward=1")
     srv = net.get("srv")
-    info("\n*** Scenario : video 6 Mbit/s + IoT 0.5 Mbit/s + best-effort 20 Mbit/s"
-         " pendant %d s sur un lien de 10 Mbit/s\n" % DUREE)
-
-    fichiers = {}
-    for nom, _, port, _, _ in FLUX:
-        fichiers[nom] = "/tmp/mp5_%d.json" % port
-        srv.cmd("rm -f %s" % fichiers[nom])
-        srv.cmd("iperf3 -s -p %d -1 -J --logfile %s &" % (port, fichiers[nom]))
-    time.sleep(2)
-
-    for _, hote, port, options, _ in FLUX:
-        net.get(hote).cmd("iperf3 -c 10.0.0.4 -p %d %s -t %d > /dev/null 2>&1 &"
-                          % (port, options, DUREE))
-
-    info("*** Test en cours...\n")
-    time.sleep(DUREE + 3)
-
-    # Le rapport du best-effort peut arriver en retard (sa file est saturee)
-    resultats = {}
-    limite = time.time() + 40
-    while time.time() < limite:
-        for nom in fichiers:
-            if nom not in resultats:
-                r = lire_resultat(fichiers[nom])
-                if r is not None:
-                    resultats[nom] = r
-        if len(resultats) == len(FLUX):
-            break
-        time.sleep(1)
-    srv.cmd("pkill iperf3")
-    for h in ("hvid", "hiot", "hbe"):
-        net.get(h).cmd("pkill iperf3")
-
-    lignes = ["", "Resultats %s(mesures cote serveur)" % (("[%s] " % etiquette) if etiquette else ""),
-              "%-12s %-12s %-14s %-10s %-8s" % ("Slice", "Demande", "Recu (Mbit/s)", "Gigue (ms)", "Pertes"),
-              "-" * 60]
-    for nom, _, _, _, demande in FLUX:
-        r = resultats.get(nom)
-        if r is None:
-            lignes.append("%-12s %-12s pas de rapport recu" % (nom, demande))
-        else:
-            lignes.append("%-12s %-12s %-14.2f %-10.2f %.1f %%" % (nom, demande, r[0], r[1], r[2]))
-    texte = "\n".join(lignes) + "\n"
-
-    # Resultats en JSON, relus par rapport.py pour la comparaison automatique
-    if etiquette:
-        donnees = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "ping_pertes": ping_pertes,
-                   "slices": {}}
-        for nom, _, _, _, demande in FLUX:
-            r = resultats.get(nom)
-            donnees["slices"][nom] = None if r is None else {
-                "demande": demande, "recu": round(r[0], 2),
-                "gigue": round(r[1], 2), "pertes": round(r[2], 1)}
-        with open(os.path.join(HERE, "resultats_%s.json" % etiquette), "w") as f:
-            json.dump(donnees, f, indent=2)
-    print(texte)
-    with open(os.path.join(HERE, "resultats.txt"), "a") as f:
-        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + texte + "\n")
+    for plage, upf_ip in ROUTES_UE:
+        srv.cmd("ip route replace %s via %s" % (plage, upf_ip))
+    net.get("cp").cmd("ip link set lo up")    # AMF, SMF, NRF... en 127.0.0.x
+    info("*** Hotes prets : ip_forward dans upf1-3, routes UE dans srv, lo dans cp\n")
 
 
 def main():
-    mode_test = len(sys.argv) > 1 and sys.argv[1] == "test"
-    etiquette = sys.argv[2] if len(sys.argv) > 2 else ""
+    avec_controleur = not (len(sys.argv) > 1 and sys.argv[1] == "seul")
 
-    net = build()
+    net = build(avec_controleur)
     net.build()
     net.start()
     try:
-        info("*** Attente de la connexion des 4 switches au controleur...\n")
-        if not net.waitConnected(timeout=20):
-            info("\n!!! Les switches ne trouvent pas le controleur sur 127.0.0.1:6653.\n"
-                 "!!! Lance d'abord Ryu dans un autre terminal (voir README.md).\n")
-            return
+        if avec_controleur:
+            info("*** Attente de la connexion des 4 switches au controleur...\n")
+            if not net.waitConnected(timeout=20):
+                info("\n!!! Les switches ne trouvent pas le controleur sur 127.0.0.1:6653.\n"
+                     "!!! Lance d'abord Ryu dans un autre terminal (voir CLAUDE.md).\n")
+                return
+        else:
+            net.configLinkStatus("s1", "s3", "down")
+            info("*** Mode seul : pas de controleur, lien s1-s3 coupe (pas de boucle)\n")
 
-        subprocess.call(["bash", os.path.join(HERE, "qos.sh"), "s4-eth3"])
+        subprocess.call(["bash", os.path.join(HERE, "qos.sh"), QOS_PORT])
+        preparer_hotes(net)
 
         info("*** Test de connectivite\n")
         pertes = net.pingAll()
         if pertes > 0:
             info("!!! Connectivite incomplete (%.0f %% de pertes)\n" % pertes)
-
-        if mode_test:
-            scenario(net, etiquette, pertes)
-        else:
-            CLI(net)
+        CLI(net)
     finally:
-        subprocess.call("ovs-vsctl --if-exists clear port s4-eth3 qos", shell=True)
+        subprocess.call("ovs-vsctl --if-exists clear port %s qos" % QOS_PORT, shell=True)
         net.stop()
         subprocess.call("ovs-vsctl --all destroy qos -- --all destroy queue", shell=True)
 

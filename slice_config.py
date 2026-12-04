@@ -1,0 +1,220 @@
+"""Lecture, validation et utilisation du fichier de slices (slices.json).
+
+Utilise par slicing.py (Ryu, Python 3.9) et par les tests : pas de dependance
+autre que la bibliotheque standard.
+
+Une slice (non par defaut) est reconnue par un ou plusieurs criteres de "match" :
+  - "ip"     : IP d'un hote (ex. l'UPF de la slice, ou cp pour la signalisation) ;
+  - "subnet" : plage d'adresses des UE de la slice (servie par l'hote "ip") ;
+  - "port"   : port TCP/UDP applicatif (partie 1).
+"""
+import ipaddress
+import json
+
+
+class ConfigError(Exception):
+    pass
+
+
+def load(path="slices.json"):
+    with open(path) as f:
+        cfg = json.load(f)
+    validate(cfg)
+    return cfg
+
+
+def switch_number(name):
+    """'s2' -> 2"""
+    return int(name.lstrip("s"))
+
+
+# ----------------------------------------------------------------------
+# Validation (y compris le controle d'admission)
+# ----------------------------------------------------------------------
+def _validate_hosts(cfg, switches):
+    hosts = cfg.get("hosts")
+    if not isinstance(hosts, dict) or not hosts:
+        raise ConfigError("section 'hosts' manquante ou vide")
+    ips, places = [], []
+    for name, h in hosts.items():
+        try:
+            ipaddress.ip_address(h.get("ip", ""))
+        except ValueError:
+            raise ConfigError(f"hote {name}: IP invalide")
+        if not h.get("mac"):
+            raise ConfigError(f"hote {name}: MAC manquante")
+        if h.get("switch") not in switches:
+            raise ConfigError(f"hote {name}: switch inconnu {h.get('switch')}")
+        if not isinstance(h.get("port"), int):
+            raise ConfigError(f"hote {name}: port manquant")
+        ips.append(h["ip"])
+        places.append((h["switch"], h["port"]))
+    if len(set(ips)) != len(ips):
+        raise ConfigError("deux hotes ont la meme IP")
+    if len(set(places)) != len(places):
+        raise ConfigError("deux hotes sur le meme port de switch")
+
+    b = cfg.get("bottleneck", {})
+    if (b.get("switch"), b.get("port")) not in places:
+        raise ConfigError("goulot (bottleneck) : aucun hote sur ce switch/port")
+
+
+def validate(cfg):
+    cap = cfg.get("link_capacity_mbps")
+    paths = cfg.get("paths", {})
+    slices = cfg.get("slices", [])
+
+    if not isinstance(cap, (int, float)) or cap <= 0:
+        raise ConfigError("link_capacity_mbps doit être un nombre positif")
+    if not slices:
+        raise ConfigError("aucune slice définie")
+
+    switches = {n for p in paths.values() for n in p}
+    _validate_hosts(cfg, switches)
+    host_ips = {h["ip"] for h in cfg["hosts"].values()}
+
+    ids = [s.get("id") for s in slices]
+    if len(set(ids)) != len(ids):
+        raise ConfigError("identifiants de slice en double")
+
+    queues = [s.get("queue") for s in slices]
+    if len(set(queues)) != len(queues):
+        raise ConfigError("numéros de file en double")
+
+    defaults = [s for s in slices if s.get("default")]
+    if len(defaults) != 1:
+        raise ConfigError("il faut exactement une slice par défaut")
+
+    ports, ips, subnets = [], [], []
+    for s in slices:
+        sid = s.get("id")
+        if s.get("path") not in paths:
+            raise ConfigError(f"{sid}: chemin inconnu")
+        mn, mx = s.get("min_mbps"), s.get("max_mbps")
+        if mn is None or mx is None or mn < 0 or mx < mn:
+            raise ConfigError(f"{sid}: débits invalides (min <= max requis)")
+        if mx > cap:
+            raise ConfigError(f"{sid}: max dépasse la capacité du lien")
+        if s.get("default"):
+            continue
+        m = s.get("match", {})
+        if not any(k in m for k in ("port", "ip", "subnet")):
+            raise ConfigError(f"{sid}: aucun critère (port, ip ou subnet)")
+        if "port" in m:
+            ports.append(m["port"])
+        if "ip" in m:
+            if m["ip"] not in host_ips:
+                raise ConfigError(f"{sid}: l'IP {m['ip']} n'est pas celle d'un hôte")
+            ips.append(m["ip"])
+        if "subnet" in m:
+            if "ip" not in m:
+                raise ConfigError(f"{sid}: 'subnet' sans 'ip' (l'hôte qui sert les UE)")
+            try:
+                net = ipaddress.ip_network(m["subnet"])
+            except ValueError:
+                raise ConfigError(f"{sid}: plage invalide {m['subnet']}")
+            for other_id, other in subnets:
+                if net.overlaps(other):
+                    raise ConfigError(f"{sid}: plage qui chevauche celle de {other_id}")
+            subnets.append((sid, net))
+
+    if len(set(ports)) != len(ports):
+        raise ConfigError("un même port est utilisé par deux slices")
+    if len(set(ips)) != len(ips):
+        raise ConfigError("une même IP est utilisée par deux slices")
+
+    # Controle d'admission
+    total_min = sum(s["min_mbps"] for s in slices)
+    if total_min > cap:
+        raise ConfigError(
+            f"somme des minimums ({total_min}) > capacité ({cap}): "
+            "les garanties ne peuvent pas toutes être tenues")
+
+
+# ----------------------------------------------------------------------
+# Classification
+# ----------------------------------------------------------------------
+def default_slice(cfg):
+    """La slice qui reçoit tout ce qui ne correspond à aucune autre."""
+    return next(s for s in cfg["slices"] if s.get("default"))
+
+
+def classify(cfg, port):
+    """Renvoie la slice d'un flux d'après son port (TCP ou UDP)."""
+    for s in cfg["slices"]:
+        if s.get("match", {}).get("port") == port:
+            return s
+    return default_slice(cfg)
+
+
+def classify_ports(cfg, ports):
+    """ports = (port source, port destination), ou () si le paquet n'est ni TCP ni UDP.
+    Un flux appartient à une slice si l'un de ses deux ports correspond
+    (le trafic de retour a le port de la slice en port source)."""
+    for s in cfg["slices"]:
+        p = s.get("match", {}).get("port")
+        if p is not None and p in ports:
+            return s
+    return default_slice(cfg)
+
+
+def _ip_matches(sl, ip):
+    m = sl.get("match", {})
+    if m.get("ip") == ip:
+        return True
+    if "subnet" in m:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(m["subnet"])
+    return False
+
+
+def classify_packet(cfg, src_ip, dst_ip, ports=()):
+    """Classe un paquet : d'abord par IP (source ou destination = IP de la slice,
+    ou dans sa plage d'UE), puis par port, sinon slice par défaut.
+    En cas de double correspondance, la première slice du fichier gagne."""
+    for s in cfg["slices"]:
+        if _ip_matches(s, src_ip) or _ip_matches(s, dst_ip):
+            return s
+    return classify_ports(cfg, ports)
+
+
+# ----------------------------------------------------------------------
+# Reseau : hotes, goulot, localisation des IP, chemins
+# ----------------------------------------------------------------------
+def hosts_by_ip(cfg):
+    """IP -> {'name', 'mac', 'sw' (numero), 'port'}"""
+    return {h["ip"]: {"name": name, "mac": h["mac"],
+                      "sw": switch_number(h["switch"]), "port": h["port"]}
+            for name, h in cfg["hosts"].items()}
+
+
+def bottleneck(cfg):
+    """(numero du switch, port) qui porte les files HTB."""
+    b = cfg["bottleneck"]
+    return switch_number(b["switch"]), b["port"]
+
+
+def locate(cfg, ip):
+    """Hôte vers lequel envoyer un paquet destiné à cette IP :
+    l'hôte lui-même, ou l'UPF qui sert la plage de l'UE. None si inconnue."""
+    hosts = hosts_by_ip(cfg)
+    if ip in hosts:
+        return hosts[ip]
+    for s in cfg["slices"]:
+        m = s.get("match", {})
+        if "subnet" in m and ipaddress.ip_address(ip) in ipaddress.ip_network(m["subnet"]):
+            return hosts[m["ip"]]
+    return None
+
+
+def slice_path(cfg, sl, src_sw, dst_sw):
+    """Liste des numéros de switches traversés par cette slice, de src_sw à dst_sw.
+    Le chemin du fichier est écrit dans un sens ; il est retourné pour l'autre sens.
+    Renvoie None si les extrémités ne correspondent pas."""
+    if src_sw == dst_sw:
+        return [src_sw]
+    route = [switch_number(n) for n in cfg["paths"][sl["path"]]]
+    if route[0] == src_sw and route[-1] == dst_sw:
+        return route
+    if route[0] == dst_sw and route[-1] == src_sw:
+        return route[::-1]
+    return None
