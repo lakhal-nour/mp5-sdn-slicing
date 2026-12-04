@@ -14,10 +14,10 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 4 | Nouvelle topologie `topo.py` (ran, upf1-3, cp, srv, hbe) | ✅ | 2026-12-04 |
 | 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ vérifié dans Mininet | 2026-12-04 |
 | 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
-| 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⏳ scripts prêts, à lancer | 2026-12-04 |
+| 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** mesure n°2 (`mesure5g sans` puis `mesure5g avec`) avec le scénario ajusté au surcoût GTP-U, puis phase 8 (bonus).
+**Prochaine étape :** au choix : corriger l'affichage tc + relever min/max de la latence du robot ; ou phase 8 (bonus : panne de s2, refus d'admission).
 
 ## Topologie (partie 2)
 
@@ -113,7 +113,43 @@ identique à la partie 1 → la configuration par fichier ne change pas le compo
 **Conclusion partie 1 :** sans slicing tout le monde perd ~65 % ; avec slicing, vidéo et IoT
 obtiennent exactement leur débit, le best-effort absorbe la congestion.
 
-### Partie 2 – 5G, mesure n°1 (2026-12-04)
+### Partie 2 – 5G, mesure n°2 : résultat principal (2026-12-04)
+
+Scénario ajusté au surcoût GTP-U (chaque slice 5G tient dans son minimum sur le fil). Sens descendant, 20 s,
+goulot 10 Mbit/s, 22/22 terminaux. « sans » = Ryu `SLICING=0`, « avec » = `SLICING=1`.
+
+| Slice | Demandé | Sans slicing | Avec slicing |
+|---|---|---|---|
+| embb (téléphone) | 5,5 Mbit/s | 2,54 Mbit/s – 51,6 % pertes | **5,38 Mbit/s – 0,0 % pertes** |
+| urllc (robot) | 0,6 Mbit/s | 0,28 Mbit/s – 50,5 % pertes | **0,59 Mbit/s – 0,0 % pertes** |
+| mmtc (20 capteurs) | 20 × 20 kbit/s | 0,23 Mbit/s – 40,1 % pertes | **0,40 Mbit/s – 0,0 % pertes** |
+| best-effort (hbe) | 20 Mbit/s | 6,28 Mbit/s – 67,3 % pertes | 2,02 Mbit/s – 87,9 % pertes |
+| Latence du robot (ping, moyenne) | | 849,1 ms – 29 % pertes ping | 286,2 ms – 0 % pertes ping |
+
+Compteurs des files du goulot `s1-eth1` (tc). Débits ramenés aux 20 s de trafic (le script divisait par ~25 s :
+valeurs affichées × 25/20) :
+
+| File | Sans : débit fil / rejetés | Avec : débit fil / rejetés |
+|---|---|---|
+| q0 embb | ~9,8 Mbit/s / **37 309** (tout le trafic est dans q0) | ~5,8 Mbit/s / **0** |
+| q1 urllc | – | ~0,85 Mbit/s / **0** |
+| q2 mmtc | – | ~0,76 Mbit/s / **0** |
+| q4 best-effort | – | ~2,3 Mbit/s / **31 378** |
+| Total | ~9,8 Mbit/s | ~9,7 Mbit/s |
+
+**Conclusion :** sans slicing, tout le trafic partage une seule file : 37 309 paquets rejetés au hasard et toutes
+les slices perdent 40 à 52 %. Avec slicing, chaque slice a sa file réservée : **0 perte pour les trois slices 5G**,
+tous les rejets sont dans la file du best-effort, qui absorbe seul la congestion. Le goulot est plein (~9,8 Mbit/s)
+dans les deux cas : la différence vient uniquement de la répartition.
+
+**Points ouverts :**
+- *Débits tc sous-estimés à l'affichage* : division par la durée totale de la mesure au lieu des 20 s de trafic.
+  Explique aussi le « goulot à ~8 Mbit/s » de la mesure n°1 (c'était le calcul, pas HTB).
+- *Latence du robot avec slicing (286 ms)* plus haute que sans charge (~15 ms). Cause non vérifiée ; piste : le
+  1er ping d'un nouveau flux attend l'installation des règles par Ryu, ce qui gonfle la moyenne. À vérifier en
+  relevant aussi min et max.
+
+### Partie 2 – 5G, mesure n°1 : scénario mal dimensionné (2026-12-04)
 
 Sens descendant, 20 s, goulot 10 Mbit/s, 22/22 terminaux connectés. « sans » = Ryu `SLICING=0`, « avec » = `SLICING=1`.
 
@@ -156,7 +192,7 @@ mmtc 58 % → 15,5 %) et c'est le best-effort qui absorbe la congestion (68 % �
 **sur le fil** : embb 5,5 Mbit/s (paquets 1 300 o → ~5,9 sur le fil ≤ 6), urllc 0,6 Mbit/s (200 o → ~0,9 ≤ 1),
 capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les compteurs `tc` de chaque file du goulot
 (débit sur le fil, paquets rejetés) pour vérifier le point 3. Tests : `test_phase7.py` 53/53 ✅.
-→ Mesure n°2 à faire (`mesure5g sans` puis `mesure5g avec`).
+→ Mesure n°2 faite : 0 % de pertes pour les trois slices 5G avec slicing (voir plus haut).
 
 ## Journal
 
