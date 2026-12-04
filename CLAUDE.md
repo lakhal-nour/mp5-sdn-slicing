@@ -8,21 +8,28 @@ Projet étudiant : montrer qu'un contrôleur SDN (Ryu) fait respecter des slices
 - Ryu 4.34 dans Docker (image ryu-sdn, Python 3.9), lancé avec --network host, ~/sdn monté dans /app, OpenFlow 1.3 port 6653
 - Mininet + Open vSwitch, iperf3
 - Open5GS v2.8.0 (PPA), MongoDB 8.0, UERANSIM compilé dans ~/UERANSIM/build
-- Docker met la politique iptables FORWARD à DROP : penser à `iptables -I FORWARD -i/-o ogstun -j ACCEPT`
+- Docker met la politique iptables FORWARD à DROP (hôte racine) ; sans effet dans les hôtes Mininet (netns séparés)
 - Mininet a besoin de sudo : me laisser lancer moi-même les commandes sudo longues (Mininet, Ryu) si je le demande
 
-## Ordre de lancement (partie 1, toujours valable)
+## Ordre de lancement (partie 2)
+0. Après chaque redémarrage de la VM : `sudo systemctl stop 'open5gs-*' mongod` (services activés au boot)
 1. `sudo mn -c` puis `sudo ovs-vsctl --all destroy qos -- --all destroy queue`
-2. Ryu : `docker run --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py 2>&1 | tee ~/sdn/ryu.log`
-3. Mininet : `sudo python3 topo.py ...`
-Ne jamais lancer `sudo mn -c` après Ryu.
+2. Ryu (terminal 1) : `docker run --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py 2>&1 | tee ~/sdn/ryu.log`
+   (`SLICING=0` pour la mesure « sans » ; `-e SLICES_FILE=/app/slices_refus.json` pour voir le refus d'admission)
+3. Mininet (terminal 2) : `sudo python3 topo.py [seul | 5g | mesure5g avec|sans | panne5g]`
+Ne jamais lancer `sudo mn -c` après Ryu (il tue ryu-manager). Partie 1 : `sudo ./run_demo.sh`.
 
-## Fichiers existants (partie 1 + étapes 1-2)
-- topo.py (topologie partie 1 : hvid, hiot, hbe, srv ; losange s1-s2-s4 / s1-s3-s4 ; goulot s4-eth3 10 Mbit/s)
-- qos.sh (3 files HTB en dur), slicing.py (Ryu, lit slices.json), slicing_v1.py (sauvegarde)
-- slices.json, slice_config.py (validation, contrôle d'admission, classification par port, chemins)
-- test_slices.py (12 tests), test_step2.py (15 tests) : `python3 test_slices.py`, `python3 test_step2.py`
-- 5g/gen_5g_configs.py : génère les configs 5G dans ~/sdn/5g/ (cp/, upf/, ran/, add_subscribers.sh)
+## Fichiers
+- **AVANCEMENT.md : document de suivi (phases, résultats, analyses, limites). À mettre à jour + commit à chaque étape.**
+- topo.py (partie 2 : ran, srv, upf1-3, cp, hbe) ; topo_v1.py + slices_v1.json + qos.sh + run_demo.sh (partie 1)
+- slices.json (v2 : hôtes, goulot s1 port 1, 5 slices) ; slices_refus.json (exemple refusé, minimums 11,5 > 10)
+- slice_config.py : validation, contrôle d'admission, classification par IP puis port, localisation des IP d'UE,
+  chemins, chemin de secours (candidate_paths, choose_path, port_links)
+- slicing.py : Ryu, lit SLICES_FILE (hôtes, goulot, slices), proxy ARP, reroutage sur panne (PortStatus + cookie)
+- qos_from_slices.py : files HTB générées depuis le fichier de slices (`--dry-run` sans sudo)
+- lancer_5g.py : 5G dans Mininet (MongoDB/abonnés/cœur dans cp, ogstun + UPF, gNB + 22 UE), mesures, test de panne
+- 5g/gen_5g_configs.py → 5g/cp, upf, ran, add_subscribers.sh ; 5g/PHASE3.md ; 5g/run/ (db + logs, non commité)
+- Tests (sans sudo, 161) : test_slices.py, test_step2.py, test_phase5.py … test_phase8.py
 
 ## Principe de la partie 2
 - Open5GS décide QUI est dans quelle slice (abonnement, S-NSSAI) et choisit l'UPF (par DNN).
@@ -49,16 +56,22 @@ sens descendant). upf1-3, cp, srv, hbe sur s4. Garder l'ancienne topo en topo_v1
 Somme des minimums 9,5 <= 10 Mbit/s (contrôle d'admission).
 Abonnés : 999700000000001 (embb), 999700000000002 (urllc), 999700000000101..120 (mmtc, nr-ue -n 20).
 
-## Phases
-1. Installation ✅  2. 5G seule hors Mininet ✅ (le ping vers Internet boucle sur une seule machine : normal)
-3. Configs 5G (gen_5g_configs.py) ⏳  4. Nouvelle topo.py  5. slices.json v2 + slice_config.py + slicing.py
-(classer par IP, gérer les IP des UE, slice control) + tests  6. Files HTB générées depuis slices.json
-7. Lancer la 5G dans Mininet ; mesures 5G seule vs 5G + Ryu  8. Bonus : panne s2, refus d'admission
+## Phases (état au 2026-12-04 : TOUTES TERMINÉES, détail dans AVANCEMENT.md)
+1. Installation ✅  2. 5G seule hors Mininet ✅  3. Configs 5G ✅  4. topo.py ✅  5. Classification par IP ✅
+6. Files HTB depuis slices.json ✅  7. 5G dans Mininet + mesures ✅  8. Bonus panne s2 + refus d'admission ✅
+Résultat clé (mesure n°2, scénario embb 5,5M / urllc 0,6M / mmtc 20×20k / best-effort 20M) : avec slicing
+0 % de pertes pour les 3 slices 5G (sans : 40 à 52 %) ; panne s1-s2 → coupure 0,2 s, reroutage par s3.
+Reste à faire : compte rendu pour la prof (s'appuyer sur AVANCEMENT.md). Dépôt GitHub public :
+github.com/lakhal-nour/mp5-sdn-slicing.
 
 ## Pièges
 - Arrêter/désactiver les services systemd open5gs-* avant de lancer les copies dans Mininet.
 - MongoDB à lancer dans l'hôte cp (dbpath séparé) ; add_subscribers.sh fait un reset : seulement dans cp.
 - Chaque hôte UPF : créer ogstun, activer ip_forward. srv : routes vers 10.45/16, 10.46/16, 10.47/16 via les UPF.
-- slicing.py ignore aujourd'hui les IP hors HOSTS : à corriger pour les IP des UE.
-- NAT/iptables/sysctl ne survivent pas au redémarrage.
-- Limites à écrire : pas de vraie radio, seul le sens descendant est garanti.
+- Les files HTB garantissent un débit SUR LE FIL : le surcoût GTP-U (~86 o/paquet, × 1,9 pour 100 o) doit tenir
+  dans les minimums (erreur de la mesure n°1).
+- Dans un hôte Mininet, mongosh colore sa sortie : tester son code de retour, pas son texte.
+- UERANSIM : un capteur rate parfois son démarrage (cellule « ACCEPTABLE », service limité), aléatoire.
+- /tmp et 5g/run/ sont écrits par root (sudo) ; __pycache__ appartient à root : utiliser `python3 -B` pour les tests.
+- Limites à écrire : pas de vraie radio, seul le sens descendant est garanti, isolation « douce » dans le transport,
+  latence du robot sous charge ~80 ms (cause non localisée : file q1 ou traitement UERANSIM).

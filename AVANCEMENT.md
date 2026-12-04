@@ -239,7 +239,7 @@ capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les com
 - Problème rencontré : `list queue` vide et « Unable to contact the remote controller » → Ryu avait été tué par
   un `sudo mn -c` lancé après lui. Solution : nettoyer d'abord, puis lancer Ryu, puis `topo.py`.
 
-### Phase 7 – 5G dans Mininet (en cours, 2026-12-04)
+### Phase 7 – 5G dans Mininet (2026-12-04)
 - `lancer_5g.py` : démarre dans cp MongoDB (base séparée `5g/run/db`), les abonnés et le cœur
   (NRF, SCP, AUSF, UDM, UDR, PCF, BSF, NSSF, AMF, SMF) ; dans upf1-3 `ogstun` + UPF ; dans ran la gNB
   puis les UE (1 + 1 + 20). Vérifie PFCP SMF↔UPF, NG Setup gNB↔AMF, et l'adresse de chaque UE.
