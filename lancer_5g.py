@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""
+MP5 - Phase 7 : lancer la 5G (Open5GS + UERANSIM) dans les hotes Mininet,
+puis mesurer les slices sous congestion. Appele par topo.py (modes 5g et mesure5g).
+
+  cp    : MongoDB (base separee dans 5g/run/db) + abonnes + NRF, SCP, AUSF, UDM,
+          UDR, PCF, BSF, NSSF, AMF, SMF
+  upf1-3: interface ogstun + open5gs-upfd (une slice chacun)
+  ran   : nr-gnb + nr-ue (telephone, robot, 20 capteurs)
+
+Prerequis : services systemd arretes (sudo systemctl stop 'open5gs-*' mongod).
+Les logs vont dans 5g/run/logs/. Seuls les processus lances ici sont arretes.
+"""
+import ipaddress
+import json
+import os
+import re
+import time
+
+from mininet.log import info
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+G5 = os.path.join(HERE, "5g")
+RUN = os.path.join(G5, "run")
+LOGS = os.path.join(RUN, "logs")
+DB = os.path.join(RUN, "db")
+# ~ vaut /root sous sudo : on part du dossier du projet (/home/<user>/sdn)
+UERANSIM = os.environ.get("UERANSIM_BUILD",
+                          os.path.join(os.path.dirname(HERE), "UERANSIM", "build"))
+
+# Fonctions reseau du coeur, dans l'ordre de demarrage. Config : 5g/cp/ si generee
+# (amf, smf, nssf), sinon celle de /etc/open5gs (adresses 127.0.0.x internes a cp).
+NF_ORDRE = ["nrf", "scp", "ausf", "udm", "udr", "pcf", "bsf", "nssf", "amf", "smf"]
+UPFS = ["upf1", "upf2", "upf3"]
+# fichier UE, nombre d'UE lances par ce fichier
+UES = [("ue-embb", 1), ("ue-urllc", 1), ("ue-mmtc", 20)]
+
+DUREE = 20                 # duree des mesures (s)
+PORT_BE = 5201             # iperf3 best-effort (hbe -> ran)
+
+
+# ----------------------------------------------------------------------
+# Fonctions pures (testees par test_phase7.py, sans sudo)
+# ----------------------------------------------------------------------
+def ue_slices(cfg):
+    """[(id de slice, plage ipaddress, hote UPF)] pour les slices qui ont des UE."""
+    hosts = {h["ip"]: name for name, h in cfg["hosts"].items()}
+    out = []
+    for s in cfg["slices"]:
+        m = s.get("match", {})
+        if "subnet" in m:
+            out.append((s["id"], ipaddress.ip_network(m["subnet"]), hosts[m["ip"]]))
+    return out
+
+
+def passerelle(subnet):
+    """10.45.0.0/16 -> ('10.45.0.1', 16) : adresse de ogstun dans l'UPF."""
+    net = ipaddress.ip_network(subnet)
+    return str(net.network_address + 1), net.prefixlen
+
+
+def parse_ue_ips(cfg, sortie_ip_addr):
+    """Sortie de 'ip -4 -o addr show' dans ran -> {slice: [IP des UE, triees]}."""
+    res = {sid: [] for sid, _, _ in ue_slices(cfg)}
+    for ligne in sortie_ip_addr.splitlines():
+        m = re.search(r"\d+:\s+(uesimtun\d+)\s+inet\s+([\d.]+)", ligne)
+        if not m:
+            continue
+        ip = ipaddress.ip_address(m.group(2))
+        for sid, net, _ in ue_slices(cfg):
+            if ip in net:
+                res[sid].append(str(ip))
+    for sid in res:
+        res[sid].sort(key=ipaddress.ip_address)
+    return res
+
+
+def parse_ping(sortie):
+    """Sortie de ping -> (latence moyenne ms ou None, pertes %)."""
+    m = re.search(r"([\d.]+)% packet loss", sortie)
+    pertes = float(m.group(1)) if m else 100.0
+    m = re.search(r"= [\d.]+/([\d.]+)/", sortie)
+    return (float(m.group(1)) if m else None), pertes
+
+
+def lire_iperf(fichier):
+    """Rapport JSON du serveur iperf3 (UDP) -> (debit Mbit/s, gigue ms, pertes %) ou None."""
+    try:
+        with open(fichier) as f:
+            rapport = json.load(f)
+        fin = rapport["end"]
+        s = fin.get("sum_received") or fin["sum"]
+        octets = sum(i["sum"]["bytes"] for i in rapport.get("intervals", []))
+        duree = sum(i["sum"]["seconds"] for i in rapport.get("intervals", []))
+        debit = octets * 8 / duree / 1e6 if octets > 0 and duree > 0 \
+            else s.get("bits_per_second", 0) / 1e6
+        return debit, s.get("jitter_ms", 0), s.get("lost_percent", 0)
+    except Exception:
+        return None
+
+
+def agreger(resultats):
+    """Plusieurs flux (capteurs) -> (debit total, gigue moyenne, pertes moyennes, nb rapports)."""
+    ok = [r for r in resultats if r is not None]
+    if not ok:
+        return None
+    n = len(ok)
+    return (sum(r[0] for r in ok), sum(r[1] for r in ok) / n, sum(r[2] for r in ok) / n, n)
+
+
+def scenario(ue_ips):
+    """Flux de la mesure (sens descendant). Retourne une liste de dicts :
+    groupe, hote client, IP destination, port, options iperf3."""
+    flux = []
+    if ue_ips.get("embb"):
+        flux.append(dict(groupe="embb", client="srv", dst=ue_ips["embb"][0],
+                         port=5004, opts="-u -b 6M"))
+    if ue_ips.get("urllc"):
+        flux.append(dict(groupe="urllc", client="srv", dst=ue_ips["urllc"][0],
+                         port=5005, opts="-u -b 1M -l 200"))
+    for i, ip in enumerate(ue_ips.get("mmtc", [])):
+        flux.append(dict(groupe="mmtc", client="srv", dst=ip,
+                         port=5301 + i, opts="-u -b 40K -l 100"))
+    flux.append(dict(groupe="best-effort", client="hbe", dst="10.0.0.1",
+                     port=PORT_BE, opts="-u -b 20M"))
+    return flux
+
+
+DEMANDE = {"embb": "6 Mbit/s", "urllc": "1 Mbit/s", "mmtc": "20 x 40 kbit/s",
+           "best-effort": "20 Mbit/s"}
+
+
+# ----------------------------------------------------------------------
+# Lancement (dans Mininet, en root)
+# ----------------------------------------------------------------------
+class Cinq_G(object):
+    def __init__(self, net, cfg):
+        self.net, self.cfg = net, cfg
+        self.pids = []                 # (hote, pid, nom)
+
+    def bg(self, hote, cmd, nom):
+        """Lance cmd en arriere-plan dans l'hote, log dans 5g/run/logs/<nom>.log."""
+        log = os.path.join(LOGS, nom + ".log")
+        h = self.net.get(hote)
+        pid = h.cmd("%s > %s 2>&1 & echo $!" % (cmd, log)).strip().split()[-1]
+        self.pids.append((h, pid, nom))
+        return log
+
+    @staticmethod
+    def attendre(fichier, motif, timeout, compte=1):
+        """Attend que motif apparaisse 'compte' fois dans le fichier."""
+        fin = time.time() + timeout
+        while time.time() < fin:
+            try:
+                with open(fichier, errors="replace") as f:
+                    if len(re.findall(motif, f.read())) >= compte:
+                        return True
+            except IOError:
+                pass
+            time.sleep(1)
+        return False
+
+    def demarrer(self):
+        os.makedirs(LOGS, exist_ok=True)
+        os.makedirs(DB, exist_ok=True)
+        for f in os.listdir(LOGS):
+            os.remove(os.path.join(LOGS, f))
+        cp = self.net.get("cp")
+
+        # 1. MongoDB + abonnes (base separee : celle du systeme n'est pas touchee)
+        info("*** 5G : MongoDB dans cp\n")
+        self.bg("cp", "mongod --dbpath %s --bind_ip 127.0.0.1 --port 27017 --nounixsocket" % DB,
+                "mongod")
+        fin = time.time() + 30
+        while time.time() < fin:
+            if cp.cmd("mongosh --quiet --eval 'db.runCommand({ping:1}).ok' "
+                      "mongodb://localhost/open5gs 2>/dev/null").strip().endswith("1"):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("MongoDB ne demarre pas (voir 5g/run/logs/mongod.log)")
+        info("*** 5G : inscription des abonnes (environ 30 s)\n")
+        sortie = cp.cmd("bash %s 2>&1 | tail -1" % os.path.join(G5, "add_subscribers.sh"))
+        info("    %s\n" % sortie.strip())
+
+        # 2. UPF (avant le SMF, qui va s'y associer en PFCP)
+        for upf in UPFS:
+            s = next(x for x in ue_slices(self.cfg) if x[2] == upf)
+            gw, plen = passerelle(str(s[1]))
+            h = self.net.get(upf)
+            h.cmd("ip tuntap add name ogstun mode tun 2>/dev/null; "
+                  "ip addr replace %s/%d dev ogstun; ip link set ogstun up" % (gw, plen))
+            self.bg(upf, "open5gs-upfd -c %s -l %s" % (
+                os.path.join(G5, "upf", upf + ".yaml"), os.path.join(LOGS, upf + ".log")),
+                upf + "-console")
+        info("*** 5G : upf1-3 lances (ogstun cree)\n")
+
+        # 3. Coeur 5G dans cp
+        for nf in NF_ORDRE:
+            conf = os.path.join(G5, "cp", nf + ".yaml")
+            if not os.path.exists(conf):
+                conf = "/etc/open5gs/%s.yaml" % nf
+            self.bg("cp", "open5gs-%sd -c %s -l %s" % (nf, conf, os.path.join(LOGS, nf + ".log")),
+                    nf + "-console")
+            time.sleep(1 if nf in ("nrf", "scp") else 0.3)
+        info("*** 5G : coeur lance dans cp (%s)\n" % ", ".join(NF_ORDRE))
+        smf_log = os.path.join(LOGS, "smf.log")
+        if self.attendre(smf_log, r"PFCP associated", 30, compte=len(UPFS)):
+            info("*** 5G : SMF associe aux 3 UPF (PFCP) OK\n")
+        else:
+            info("!!! SMF : association PFCP incomplete (voir 5g/run/logs/smf.log)\n")
+
+        # 4. gNB puis UE dans ran
+        gnb_log = self.bg("ran", "%s/nr-gnb -c %s" % (UERANSIM, os.path.join(G5, "ran", "gnb.yaml")),
+                          "gnb")
+        if self.attendre(gnb_log, r"NG Setup procedure is successful", 20):
+            info("*** 5G : gNB connectee a l'AMF (N2) OK\n")
+        else:
+            info("!!! gNB : NG Setup echoue (voir 5g/run/logs/gnb.log et amf.log)\n")
+        for fichier, n in UES:
+            opts = " -n %d -t 300" % n if n > 1 else ""
+            self.bg("ran", "%s/nr-ue -c %s%s" % (UERANSIM, os.path.join(G5, "ran", fichier + ".yaml"),
+                                                   opts), fichier)
+        return self.attendre_ues()
+
+    def attendre_ues(self, timeout=90):
+        attendu = {"embb": 1, "urllc": 1, "mmtc": 20}
+        fin = time.time() + timeout
+        while True:
+            ips = parse_ue_ips(self.cfg, self.net.get("ran").cmd("ip -4 -o addr show"))
+            if all(len(ips.get(k, [])) >= v for k, v in attendu.items()) or time.time() > fin:
+                break
+            time.sleep(2)
+        info("*** 5G : terminaux connectes\n")
+        info("    %-6s %-8s %s\n" % ("Slice", "UE", "Adresses"))
+        for sid, n in attendu.items():
+            l = ips.get(sid, [])
+            etat = "OK" if len(l) >= n else "!!! INCOMPLET"
+            apercu = ", ".join(l[:3]) + (" ..." if len(l) > 3 else "")
+            info("    %-6s %2d/%-5d %s  %s\n" % (sid, len(l), n, apercu, etat))
+        return ips
+
+    def arreter(self):
+        for h, pid, nom in reversed(self.pids):
+            h.cmd("kill %s 2>/dev/null" % pid)
+        time.sleep(2)
+        for h, pid, nom in self.pids:
+            h.cmd("kill -9 %s 2>/dev/null" % pid)
+        self.pids = []
+        info("*** 5G arretee (logs dans 5g/run/logs/)\n")
+
+
+# ----------------------------------------------------------------------
+# Mesure sous congestion
+# ----------------------------------------------------------------------
+def mesurer(net, ue_ips, etiquette):
+    flux = scenario(ue_ips)
+    ran, srv = net.get("ran"), net.get("srv")
+    info("\n*** Mesure [%s] : embb 6M + urllc 1M + mmtc 20x40k + best-effort 20M, %d s, goulot 10 Mbit/s\n"
+         % (etiquette, DUREE))
+
+    # Serveurs iperf3 dans ran, lies a l'IP de chaque UE (le trafic passe par le tunnel)
+    for f in flux:
+        f["json"] = "/tmp/mp5_5g_%d.json" % f["port"]
+        ran.cmd("rm -f %s; iperf3 -s -B %s -p %d -1 -J --logfile %s &"
+                % (f["json"], f["dst"], f["port"], f["json"]))
+    time.sleep(2)
+    for f in flux:
+        net.get(f["client"]).cmd("iperf3 -c %s -p %d %s -t %d > /dev/null 2>&1 &"
+                                 % (f["dst"], f["port"], f["opts"], DUREE))
+    time.sleep(3)
+    ping = None
+    if ue_ips.get("urllc"):
+        info("*** Latence du robot (ping srv -> %s pendant la congestion)\n" % ue_ips["urllc"][0])
+        ping = parse_ping(srv.cmd("ping -c %d -i 1 %s" % (DUREE - 6, ue_ips["urllc"][0])))
+    time.sleep(6)
+
+    # Rapports (celui du best-effort peut arriver en retard)
+    res, limite = {}, time.time() + 40
+    while time.time() < limite and len(res) < len(flux):
+        for f in flux:
+            if f["port"] not in res:
+                r = lire_iperf(f["json"])
+                if r is not None:
+                    res[f["port"]] = r
+        time.sleep(1)
+    for h in ("ran", "srv", "hbe"):
+        net.get(h).cmd("pkill iperf3")
+
+    groupes = {}
+    for f in flux:
+        groupes.setdefault(f["groupe"], []).append(res.get(f["port"]))
+    lignes = ["", "Resultats 5G [%s] (mesures cote terminaux, sens descendant)" % etiquette,
+              "%-12s %-16s %-14s %-10s %-8s" % ("Slice", "Demande", "Recu (Mbit/s)", "Gigue (ms)",
+                                               "Pertes"), "-" * 66]
+    donnees = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "slices": {}}
+    for g in ("embb", "urllc", "mmtc", "best-effort"):
+        a = agreger(groupes.get(g, []))
+        if a is None:
+            lignes.append("%-12s %-16s pas de rapport recu" % (g, DEMANDE[g]))
+            donnees["slices"][g] = None
+            continue
+        extra = " (%d/%d capteurs)" % (a[3], len(groupes[g])) if g == "mmtc" else ""
+        lignes.append("%-12s %-16s %-14.2f %-10.2f %.1f %%%s" % (g, DEMANDE[g], a[0], a[1], a[2], extra))
+        donnees["slices"][g] = {"demande": DEMANDE[g], "recu": round(a[0], 2),
+                                "gigue": round(a[1], 2), "pertes": round(a[2], 1)}
+    if ping is not None:
+        lat = "%.1f ms" % ping[0] if ping[0] is not None else "aucune reponse"
+        lignes.append("Latence robot (urllc) : %s, pertes ping %.0f %%" % (lat, ping[1]))
+        donnees["urllc_latence_ms"], donnees["urllc_ping_pertes"] = ping
+    texte = "\n".join(lignes) + "\n"
+    print(texte)
+    with open(os.path.join(HERE, "resultats.txt"), "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + texte + "\n")
+    with open(os.path.join(HERE, "resultats_5g_%s.json" % etiquette), "w") as f:
+        json.dump(donnees, f, indent=2)
+    return donnees

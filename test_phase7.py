@@ -1,0 +1,103 @@
+"""Tests de la phase 7 (sans sudo) : la partie de lancer_5g.py qui ne demande pas Mininet.
+Usage : python3 test_phase7.py"""
+import json
+import os
+import tempfile
+
+from slice_config import load
+from lancer_5g import (ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
+                       agreger, scenario, NF_ORDRE, UPFS, UES, G5, UERANSIM)
+
+cfg = load("slices.json")
+ok = fail = 0
+
+
+def check(name, cond):
+    global ok, fail
+    print(("OK   " if cond else "ECHEC"), name)
+    ok += cond
+    fail += (not cond)
+
+
+# Plages des UE et UPF (depuis slices.json)
+us = {sid: (str(net), upf) for sid, net, upf in ue_slices(cfg)}
+check("3 slices avec UE", sorted(us) == ["embb", "mmtc", "urllc"])
+check("embb -> 10.45.0.0/16 servie par upf1", us["embb"] == ("10.45.0.0/16", "upf1"))
+check("urllc -> upf2, mmtc -> upf3", us["urllc"][1] == "upf2" and us["mmtc"][1] == "upf3")
+check("ogstun de upf1 = 10.45.0.1/16", passerelle("10.45.0.0/16") == ("10.45.0.1", 16))
+
+# Même passerelle que dans les configs 5G générées (UPF et SMF)
+for upf, sid in (("upf1", "embb"), ("upf2", "urllc"), ("upf3", "mmtc")):
+    texte = open(os.path.join(G5, "upf", upf + ".yaml")).read()
+    gw = passerelle(us[sid][0])[0]
+    check("%s.yaml : plage %s et passerelle %s" % (upf, us[sid][0], gw),
+          us[sid][0] in texte and gw in texte)
+
+# Adresses des UE lues dans 'ip -4 -o addr show' (ran)
+sortie = """1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever
+2: ran-eth0    inet 10.0.0.1/24 brd 10.0.0.255 scope global ran-eth0\\       valid_lft forever
+5: uesimtun0    inet 10.45.0.2/32 scope global uesimtun0\\       valid_lft forever
+6: uesimtun1    inet 10.46.0.2/32 scope global uesimtun1\\       valid_lft forever
+"""
+sortie += "".join("%d: uesimtun%d    inet 10.47.0.%d/32 scope global uesimtun%d\n" % (7 + i, 2 + i, 21 - i, 2 + i)
+                  for i in range(20))
+ips = parse_ue_ips(cfg, sortie)
+check("UE embb = 10.45.0.2", ips["embb"] == ["10.45.0.2"])
+check("UE urllc = 10.46.0.2", ips["urllc"] == ["10.46.0.2"])
+check("20 UE mmtc, triés", len(ips["mmtc"]) == 20 and ips["mmtc"][0] == "10.47.0.2"
+      and ips["mmtc"][-1] == "10.47.0.21")
+check("ran-eth0 (10.0.0.1) n'est pas un UE", "10.0.0.1" not in sum(ips.values(), []))
+check("aucune interface UE -> listes vides", parse_ue_ips(cfg, "") == {"embb": [], "urllc": [], "mmtc": []})
+
+# Ping
+p = parse_ping("14 packets transmitted, 14 received, 0% packet loss, time 13017ms\n"
+               "rtt min/avg/max/mdev = 8.412/9.873/12.004/0.910 ms")
+check("ping : latence moyenne 9.873 ms, 0 % pertes", p == (9.873, 0.0))
+check("ping sans réponse : None, 100 %",
+      parse_ping("14 packets transmitted, 0 received, 100% packet loss") == (None, 100.0))
+
+# Rapport iperf3 (UDP, côté serveur)
+rapport = {"intervals": [{"sum": {"bytes": 750000, "seconds": 1.0}}] * 4,
+           "end": {"sum": {"jitter_ms": 1.5, "lost_percent": 2.0, "bits_per_second": 0}}}
+with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+    json.dump(rapport, f)
+r = lire_iperf(f.name)
+os.remove(f.name)
+check("iperf3 : 6 Mbit/s, gigue 1.5, pertes 2 %", r is not None and abs(r[0] - 6.0) < 1e-9
+      and r[1:] == (1.5, 2.0))
+check("iperf3 : fichier absent -> None", lire_iperf("/nonexistent.json") is None)
+
+# Agrégation des 20 capteurs
+a = agreger([(0.04, 1.0, 0.0)] * 19 + [None])
+check("mmtc : 19 rapports sur 20, total 0.76 Mbit/s", a[3] == 19 and abs(a[0] - 0.76) < 1e-9)
+check("aucun rapport -> None", agreger([None, None]) is None)
+
+# Scénario de mesure
+fl = scenario(ips)
+ports = [f["port"] for f in fl]
+check("23 flux (1 embb + 1 urllc + 20 mmtc + 1 best-effort)", len(fl) == 23)
+check("ports tous différents", len(set(ports)) == len(ports))
+check("embb : srv -> 10.45.0.2, 6 Mbit/s",
+      any(f["groupe"] == "embb" and f["client"] == "srv" and f["dst"] == "10.45.0.2"
+          and "-b 6M" in f["opts"] for f in fl))
+check("best-effort : hbe -> ran 20 Mbit/s",
+      any(f["groupe"] == "best-effort" and f["client"] == "hbe" and f["dst"] == "10.0.0.1"
+          and "-b 20M" in f["opts"] for f in fl))
+mins = {s["id"]: s["min_mbps"] for s in cfg["slices"]}
+check("débits demandés <= minimums garantis (embb 6, urllc 1, mmtc 20 x 0,04)",
+      6 <= mins["embb"] and 1 <= mins["urllc"] and 20 * 0.04 <= mins["mmtc"])
+
+# Fichiers nécessaires au lancement
+for nf in NF_ORDRE:
+    conf = os.path.join(G5, "cp", nf + ".yaml")
+    check("config %s trouvée" % nf, os.path.exists(conf) or os.path.exists("/etc/open5gs/%s.yaml" % nf))
+check("binaires open5gs présents", all(os.path.exists("/usr/bin/open5gs-%sd" % n) for n in NF_ORDRE + ["upf"]))
+check("nr-gnb et nr-ue présents (%s)" % UERANSIM,
+      all(os.path.exists(os.path.join(UERANSIM, b)) for b in ("nr-gnb", "nr-ue")))
+check("configs ran présentes", all(os.path.exists(os.path.join(G5, "ran", u + ".yaml")) for u, _ in UES)
+      and os.path.exists(os.path.join(G5, "ran", "gnb.yaml")))
+check("22 UE lancés au total", sum(n for _, n in UES) == 22)
+check("3 UPF", UPFS == ["upf1", "upf2", "upf3"])
+
+print(f"\n{ok} réussis, {fail} échoués")
+raise SystemExit(1 if fail else 0)

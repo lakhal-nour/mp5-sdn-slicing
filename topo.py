@@ -21,6 +21,11 @@ Utilisation :
   sudo python3 topo.py seul   -> sans controleur : switches "learning" classiques,
                                  lien s1-s3 coupe pour eviter la boucle du losange.
                                  Sert a tester la topologie avant la phase 5.
+  sudo python3 topo.py 5g     -> avec Ryu + lance la 5G (Open5GS, UERANSIM), invite mininet>
+  sudo python3 topo.py mesure5g avec|sans
+                              -> lance la 5G, mesure les slices sous congestion, s'arrete.
+                                 "sans" : Ryu lance avec SLICING=0 ; "avec" : SLICING=1.
+  Pour la 5G : arreter d'abord les services (sudo systemctl stop 'open5gs-*' mongod).
 """
 import os
 import subprocess
@@ -96,9 +101,28 @@ def preparer_hotes(net):
     info("*** Hotes prets : ip_forward dans upf1-3, routes UE dans srv, lo dans cp\n")
 
 
+def services_actifs():
+    """Services systemd open5gs/mongod encore actifs (ils genent les copies dans Mininet)."""
+    noms = ["mongod"] + ["open5gs-%sd" % nf for nf in
+                         ("nrf", "scp", "ausf", "udm", "udr", "pcf", "bsf", "nssf", "amf", "smf", "upf")]
+    sortie = subprocess.run(["systemctl", "is-active"] + noms, stdout=subprocess.PIPE,
+                            universal_newlines=True).stdout.split()
+    return [n for n, etat in zip(noms, sortie) if etat == "active"]
+
+
 def main():
-    qos_port = port_name(slice_config.load(SLICES_FILE))   # goulot : s1-eth1
-    avec_controleur = not (len(sys.argv) > 1 and sys.argv[1] == "seul")
+    cfg = slice_config.load(SLICES_FILE)
+    qos_port = port_name(cfg)   # goulot : s1-eth1
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    etiquette = sys.argv[2] if len(sys.argv) > 2 else ""
+    avec_controleur = mode != "seul"
+    avec_5g = mode in ("5g", "mesure5g")
+    if mode == "mesure5g" and etiquette not in ("avec", "sans"):
+        sys.exit("Usage : sudo python3 topo.py mesure5g avec|sans")
+    if avec_5g and services_actifs():
+        sys.exit("Services encore actifs : %s\nLance d'abord : sudo systemctl stop 'open5gs-*' mongod"
+                 % ", ".join(services_actifs()))
+    cinq_g = None
 
     net = build(avec_controleur)
     net.build()
@@ -122,8 +146,18 @@ def main():
         pertes = net.pingAll()
         if pertes > 0:
             info("!!! Connectivite incomplete (%.0f %% de pertes)\n" % pertes)
+
+        if avec_5g:
+            import lancer_5g
+            cinq_g = lancer_5g.Cinq_G(net, cfg)
+            ue_ips = cinq_g.demarrer()
+            if mode == "mesure5g":
+                lancer_5g.mesurer(net, ue_ips, etiquette)
+                return
         CLI(net)
     finally:
+        if cinq_g is not None:
+            cinq_g.arreter()
         subprocess.call("ovs-vsctl --if-exists clear port %s qos" % qos_port, shell=True)
         net.stop()
         subprocess.call("ovs-vsctl --all destroy qos -- --all destroy queue", shell=True)

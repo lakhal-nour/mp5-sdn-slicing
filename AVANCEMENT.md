@@ -14,10 +14,10 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 4 | Nouvelle topologie `topo.py` (ran, upf1-3, cp, srv, hbe) | ✅ | 2026-12-04 |
 | 5 | `slices.json` v2, classification par IP, IP des UE, slice control | ✅ vérifié dans Mininet | 2026-12-04 |
 | 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
-| 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⬜ | |
+| 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⏳ scripts prêts, à lancer | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** phase 7 (lancer Open5GS + UERANSIM dans les hôtes Mininet, saturer le lien avec hbe, mesurer sans Ryu / avec Ryu).
+**Prochaine étape :** phase 7, premier lancement : `sudo python3 topo.py 5g` (vérifier que les 22 UE ont leur adresse), puis `mesure5g sans` et `mesure5g avec`.
 
 ## Topologie (partie 2)
 
@@ -124,6 +124,19 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - Problème rencontré : `list queue` vide et « Unable to contact the remote controller » → Ryu avait été tué par
   un `sudo mn -c` lancé après lui. Solution : nettoyer d'abord, puis lancer Ryu, puis `topo.py`.
 
+### Phase 7 – 5G dans Mininet (en cours, 2026-12-04)
+- `lancer_5g.py` : démarre dans cp MongoDB (base séparée `5g/run/db`), les abonnés et le cœur
+  (NRF, SCP, AUSF, UDM, UDR, PCF, BSF, NSSF, AMF, SMF) ; dans upf1-3 `ogstun` + UPF ; dans ran la gNB
+  puis les UE (1 + 1 + 20). Vérifie PFCP SMF↔UPF, NG Setup gNB↔AMF, et l'adresse de chaque UE.
+  Logs dans `5g/run/logs/` (non commités). Arrête seulement les processus qu'il a lancés.
+- `topo.py` : modes `5g` (5G + invite mininet>) et `mesure5g avec|sans` ; refuse de démarrer si les
+  services systemd open5gs/mongod tournent encore.
+- Scénario de mesure (sens descendant, 20 s, goulot 10 Mbit/s) : embb srv→téléphone 6 Mbit/s,
+  urllc srv→robot 1 Mbit/s + ping (latence), mmtc srv→20 capteurs 40 kbit/s chacun,
+  best-effort hbe→ran 20 Mbit/s. « sans » = Ryu `SLICING=0` (même routage, pas de files ni chemins par slice).
+- Tests : `test_phase7.py` 38/38 ✅ (adresses des UE, ping, iperf3, scénario, fichiers présents).
+- Reste à faire : premier lancement réel, puis les deux mesures.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
@@ -135,7 +148,10 @@ sudo ovs-vsctl --all destroy qos -- --all destroy queue
 docker run --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py 2>&1 | tee ~/sdn/ryu.log
 sudo python3 topo.py          # ou : sudo python3 topo.py seul (sans Ryu)
 ```
-Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py`
+Partie 2 avec la 5G (à chaque séance, avant le reste) : `sudo systemctl stop 'open5gs-*' mongod`, puis
+nettoyage → Ryu (`-e SLICING=1` ou `0`) → `sudo python3 topo.py 5g` ou `sudo python3 topo.py mesure5g avec|sans`.
+
+Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py && python3 test_phase7.py`
 
 Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 
