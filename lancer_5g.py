@@ -75,6 +75,22 @@ def parse_ue_ips(cfg, sortie_ip_addr):
     return res
 
 
+# On lit le code de retour de mongosh, pas son affichage : dans un hote Mininet
+# (pseudo-terminal), mongosh colore ses reponses ("1" devient "\x1b[33m1\x1b[39m").
+CMD_PING_MONGO = ("mongosh --quiet --eval 'quit(db.runCommand({ping:1}).ok ? 0 : 1)' "
+                  "mongodb://localhost/open5gs > /dev/null 2>&1; echo RC=$?")
+
+
+def mongo_pret(sortie):
+    """Sortie de CMD_PING_MONGO -> True si MongoDB a repondu."""
+    return re.search(r"\bRC=0\b", sortie) is not None
+
+
+def sans_couleurs(texte):
+    """Retire les codes de couleur ANSI."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", texte)
+
+
 def parse_ping(sortie):
     """Sortie de ping -> (latence moyenne ms ou None, pertes %)."""
     m = re.search(r"([\d.]+)% packet loss", sortie)
@@ -173,15 +189,14 @@ class Cinq_G(object):
                 "mongod")
         fin = time.time() + 30
         while time.time() < fin:
-            if cp.cmd("mongosh --quiet --eval 'db.runCommand({ping:1}).ok' "
-                      "mongodb://localhost/open5gs 2>/dev/null").strip().endswith("1"):
+            if mongo_pret(cp.cmd(CMD_PING_MONGO)):
                 break
             time.sleep(1)
         else:
             raise RuntimeError("MongoDB ne demarre pas (voir 5g/run/logs/mongod.log)")
         info("*** 5G : inscription des abonnes (environ 30 s)\n")
         sortie = cp.cmd("bash %s 2>&1 | tail -1" % os.path.join(G5, "add_subscribers.sh"))
-        info("    %s\n" % sortie.strip())
+        info("    %s\n" % sans_couleurs(sortie).strip())
 
         # 2. UPF (avant le SMF, qui va s'y associer en PFCP)
         for upf in UPFS:

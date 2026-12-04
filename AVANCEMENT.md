@@ -134,7 +134,10 @@ obtiennent exactement leur débit, le best-effort absorbe la congestion.
 - Scénario de mesure (sens descendant, 20 s, goulot 10 Mbit/s) : embb srv→téléphone 6 Mbit/s,
   urllc srv→robot 1 Mbit/s + ping (latence), mmtc srv→20 capteurs 40 kbit/s chacun,
   best-effort hbe→ran 20 Mbit/s. « sans » = Ryu `SLICING=0` (même routage, pas de files ni chemins par slice).
-- Tests : `test_phase7.py` 38/38 ✅ (adresses des UE, ping, iperf3, scénario, fichiers présents).
+- Tests : `test_phase7.py` 43/43 ✅ (adresses des UE, ping, iperf3, scénario, fichiers présents, MongoDB prêt).
+- 1er lancement (2026-12-04) : topologie, Ryu, 5 files et pingAll 0 % OK ; arrêt sur « MongoDB ne démarre pas ».
+  Cause : MongoDB était prêt en 1 s, mais dans un hôte Mininet (pseudo-terminal) mongosh colore sa réponse
+  et le test « la sortie finit par 1 » échouait. Correction : on lit le code de retour de mongosh (RC=0).
 - Reste à faire : premier lancement réel, puis les deux mesures.
 
 ## Comment relancer

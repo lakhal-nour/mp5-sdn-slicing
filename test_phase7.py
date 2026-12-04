@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from slice_config import load
-from lancer_5g import (ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
+from lancer_5g import (mongo_pret, sans_couleurs, ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
                        agreger, scenario, NF_ORDRE, UPFS, UES, G5, UERANSIM)
 
 cfg = load("slices.json")
@@ -48,6 +48,13 @@ check("20 UE mmtc, triés", len(ips["mmtc"]) == 20 and ips["mmtc"][0] == "10.47.
       and ips["mmtc"][-1] == "10.47.0.21")
 check("ran-eth0 (10.0.0.1) n'est pas un UE", "10.0.0.1" not in sum(ips.values(), []))
 check("aucune interface UE -> listes vides", parse_ue_ips(cfg, "") == {"embb": [], "urllc": [], "mmtc": []})
+
+# MongoDB prêt : on lit le code de retour, même si la sortie est colorée
+check("MongoDB prêt : RC=0", mongo_pret("RC=0\r\n"))
+check("MongoDB pas prêt : RC=1", not mongo_pret("RC=1\r\n"))
+check("MongoDB : RC=0 trouvé malgré les couleurs", mongo_pret("\x1b[33m1\x1b[39m\r\nRC=0\r\n"))
+check("MongoDB : RC=10 n'est pas RC=0", not mongo_pret("RC=10"))
+check("couleurs retirées", sans_couleurs("*** \x1b[33m22\x1b[39m abonnes") == "*** 22 abonnes")
 
 # Ping
 p = parse_ping("14 packets transmitted, 14 received, 0% packet loss, time 13017ms\n"
