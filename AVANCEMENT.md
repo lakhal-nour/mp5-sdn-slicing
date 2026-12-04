@@ -17,7 +17,7 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ⏳ scripts prêts, à lancer | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** décider si on refait la mesure avec des demandes ajustées au surcoût GTP-U (voir Résultats, mesure n°1), puis phase 8 (bonus).
+**Prochaine étape :** mesure n°2 (`mesure5g sans` puis `mesure5g avec`) avec le scénario ajusté au surcoût GTP-U, puis phase 8 (bonus).
 
 ## Topologie (partie 2)
 
@@ -152,8 +152,11 @@ mmtc 58 % → 15,5 %) et c'est le best-effort qui absorbe la congestion (68 % �
    quand le best-effort s'arrête (3 dernières secondes). Hypothèses : imprécision de HTB avec beaucoup de petits
    paquets dans une VM, ou limite de traitement de UERANSIM dans ran. À vérifier avec `tc -s class show dev s1-eth1`.
 
-**Piste (non réalisée) :** refaire la mesure avec des demandes qui tiennent dans les garanties sur le fil
-(ex. urllc 0,6 Mbit/s, capteurs 20 × 20 kbit/s, vidéo 5,5 Mbit/s), et relever les compteurs `tc` par file.
+**Correction (2026-12-04) :** scénario redimensionné pour que chaque slice 5G tienne dans son minimum
+**sur le fil** : embb 5,5 Mbit/s (paquets 1 300 o → ~5,9 sur le fil ≤ 6), urllc 0,6 Mbit/s (200 o → ~0,9 ≤ 1),
+capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les compteurs `tc` de chaque file du goulot
+(débit sur le fil, paquets rejetés) pour vérifier le point 3. Tests : `test_phase7.py` 53/53 ✅.
+→ Mesure n°2 à faire (`mesure5g sans` puis `mesure5g avec`).
 
 ## Journal
 

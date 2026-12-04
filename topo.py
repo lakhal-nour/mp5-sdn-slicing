@@ -152,7 +152,7 @@ def main():
             cinq_g = lancer_5g.Cinq_G(net, cfg)
             ue_ips = cinq_g.demarrer()
             if mode == "mesure5g":
-                lancer_5g.mesurer(net, ue_ips, etiquette)
+                lancer_5g.mesurer(net, ue_ips, etiquette, qos_port)
                 return
         CLI(net)
     finally:

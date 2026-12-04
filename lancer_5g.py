@@ -15,6 +15,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 
 from mininet.log import info
@@ -124,26 +125,71 @@ def agreger(resultats):
     return (sum(r[0] for r in ok), sum(r[1] for r in ok) / n, sum(r[2] for r in ok) / n, n)
 
 
+# Surcout d'un paquet 5G sur le goulot (octets) : IP+UDP interieurs 28, GTP-U 8 + extension 8,
+# IP+UDP exterieurs 28, Ethernet 14. Les files HTB garantissent un debit SUR LE FIL.
+SURCOUT_GTP = 86
+SURCOUT_ETH = 42          # trafic hors tunnel (best-effort) : IP+UDP 28 + Ethernet 14
+
+# Debits demandes (Mbit/s utiles) et taille des paquets (octets utiles), choisis pour que
+# chaque slice 5G reste SOUS son minimum garanti une fois le surcout GTP-U compte
+# (mesure n°1 : 6M / 1M / 20x40k depassaient les garanties sur le fil).
+DEMANDES = {
+    "embb":  (5.5, 1300),     # ~5,9 Mbit/s sur le fil  (min 6)
+    "urllc": (0.6, 200),      # ~0,9 Mbit/s sur le fil  (min 1)
+    "mmtc":  (0.02, 100),     # par capteur ; x20 = ~0,7 Mbit/s sur le fil (min 1)
+    "best-effort": (20, 1400),
+}
+
+
+def sur_le_fil(mbps, taille, surcout=SURCOUT_GTP):
+    """Debit utile -> debit occupe sur le goulot, en-tetes compris."""
+    return mbps * (taille + surcout) / taille
+
+
+def _opts(groupe):
+    mbps, taille = DEMANDES[groupe]
+    return "-u -b %gK -l %d" % (mbps * 1000, taille)
+
+
 def scenario(ue_ips):
     """Flux de la mesure (sens descendant). Retourne une liste de dicts :
     groupe, hote client, IP destination, port, options iperf3."""
     flux = []
     if ue_ips.get("embb"):
         flux.append(dict(groupe="embb", client="srv", dst=ue_ips["embb"][0],
-                         port=5004, opts="-u -b 6M"))
+                         port=5004, opts=_opts("embb")))
     if ue_ips.get("urllc"):
         flux.append(dict(groupe="urllc", client="srv", dst=ue_ips["urllc"][0],
-                         port=5005, opts="-u -b 1M -l 200"))
+                         port=5005, opts=_opts("urllc")))
     for i, ip in enumerate(ue_ips.get("mmtc", [])):
         flux.append(dict(groupe="mmtc", client="srv", dst=ip,
-                         port=5301 + i, opts="-u -b 40K -l 100"))
+                         port=5301 + i, opts=_opts("mmtc")))
     flux.append(dict(groupe="best-effort", client="hbe", dst="10.0.0.1",
-                     port=PORT_BE, opts="-u -b 20M"))
+                     port=PORT_BE, opts=_opts("best-effort")))
     return flux
 
 
-DEMANDE = {"embb": "6 Mbit/s", "urllc": "1 Mbit/s", "mmtc": "20 x 40 kbit/s",
+DEMANDE = {"embb": "5,5 Mbit/s", "urllc": "0,6 Mbit/s", "mmtc": "20 x 20 kbit/s",
            "best-effort": "20 Mbit/s"}
+
+
+def parse_tc(sortie):
+    """Sortie de 'tc -s class show dev s1-eth1' -> {file: (octets envoyes, paquets, rejetes)}.
+    OVS : la file N est la classe HTB 1:(N+1) (numero en hexadecimal) ; 1:fffe est la racine."""
+    res = {}
+    for m in re.finditer(r"class htb 1:([0-9a-f]+) .*?\n\s*Sent (\d+) bytes (\d+) pkt \(dropped (\d+)",
+                         sortie):
+        minor = int(m.group(1), 16)
+        if minor == 0xfffe:
+            continue
+        res[minor - 1] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+    return res
+
+
+def diff_tc(avant, apres, duree):
+    """Compteurs avant/apres -> {file: (Mbit/s sur le fil, paquets rejetes)}."""
+    return {q: ((apres[q][0] - avant.get(q, (0, 0, 0))[0]) * 8 / duree / 1e6,
+                apres[q][2] - avant.get(q, (0, 0, 0))[2]) for q in apres}
 
 
 # ----------------------------------------------------------------------
@@ -268,11 +314,14 @@ class Cinq_G(object):
 # ----------------------------------------------------------------------
 # Mesure sous congestion
 # ----------------------------------------------------------------------
-def mesurer(net, ue_ips, etiquette):
+def mesurer(net, ue_ips, etiquette, port_goulot="s1-eth1"):
     flux = scenario(ue_ips)
     ran, srv = net.get("ran"), net.get("srv")
-    info("\n*** Mesure [%s] : embb 6M + urllc 1M + mmtc 20x40k + best-effort 20M, %d s, goulot 10 Mbit/s\n"
-         % (etiquette, DUREE))
+    info("\n*** Mesure [%s] : embb %s + urllc %s + mmtc %s + best-effort %s, %d s, goulot 10 Mbit/s\n"
+         % (etiquette, DEMANDE["embb"], DEMANDE["urllc"], DEMANDE["mmtc"], DEMANDE["best-effort"], DUREE))
+    tc_cmd = ["tc", "-s", "class", "show", "dev", port_goulot]
+    tc_avant = parse_tc(subprocess.run(tc_cmd, stdout=subprocess.PIPE, universal_newlines=True).stdout)
+    t0 = time.time()
 
     # Serveurs iperf3 dans ran, lies a l'IP de chaque UE (le trafic passe par le tunnel)
     for f in flux:
@@ -289,6 +338,8 @@ def mesurer(net, ue_ips, etiquette):
         info("*** Latence du robot (ping srv -> %s pendant la congestion)\n" % ue_ips["urllc"][0])
         ping = parse_ping(srv.cmd("ping -c %d -i 1 %s" % (DUREE - 6, ue_ips["urllc"][0])))
     time.sleep(6)
+    tc_apres = parse_tc(subprocess.run(tc_cmd, stdout=subprocess.PIPE, universal_newlines=True).stdout)
+    files = diff_tc(tc_avant, tc_apres, time.time() - t0)
 
     # Rapports (celui du best-effort peut arriver en retard)
     res, limite = {}, time.time() + 40
@@ -323,6 +374,16 @@ def mesurer(net, ue_ips, etiquette):
         lat = "%.1f ms" % ping[0] if ping[0] is not None else "aucune reponse"
         lignes.append("Latence robot (urllc) : %s, pertes ping %.0f %%" % (lat, ping[1]))
         donnees["urllc_latence_ms"], donnees["urllc_ping_pertes"] = ping
+    if files:
+        noms = {0: "embb", 1: "urllc", 2: "mmtc", 3: "control", 4: "best-effort"}
+        lignes += ["", "Files du goulot %s (compteurs tc, en-tetes compris)" % port_goulot,
+                   "%-6s %-12s %-22s %s" % ("File", "Slice", "Debit fil (Mbit/s)", "Paquets rejetes")]
+        for q in sorted(files):
+            lignes.append("q%-5d %-12s %-22.2f %d" % (q, noms.get(q, "?"), files[q][0], files[q][1]))
+        lignes.append("%-19s %-22.2f %d" % ("Total", sum(v[0] for v in files.values()),
+                                             sum(v[1] for v in files.values())))
+        donnees["files"] = {"q%d" % q: {"debit_fil": round(v[0], 2), "rejetes": v[1]}
+                            for q, v in files.items()}
     texte = "\n".join(lignes) + "\n"
     print(texte)
     with open(os.path.join(HERE, "resultats.txt"), "a") as f:

@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from slice_config import load
-from lancer_5g import (mongo_pret, sans_couleurs, ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
+from lancer_5g import (DEMANDES, sur_le_fil, parse_tc, diff_tc, mongo_pret, sans_couleurs, ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
                        agreger, scenario, NF_ORDRE, UPFS, UES, G5, UERANSIM)
 
 cfg = load("slices.json")
@@ -84,15 +84,42 @@ fl = scenario(ips)
 ports = [f["port"] for f in fl]
 check("23 flux (1 embb + 1 urllc + 20 mmtc + 1 best-effort)", len(fl) == 23)
 check("ports tous différents", len(set(ports)) == len(ports))
-check("embb : srv -> 10.45.0.2, 6 Mbit/s",
+check("embb : srv -> 10.45.0.2, 5,5 Mbit/s en paquets de 1300 o",
       any(f["groupe"] == "embb" and f["client"] == "srv" and f["dst"] == "10.45.0.2"
-          and "-b 6M" in f["opts"] for f in fl))
+          and "-b 5500K -l 1300" in f["opts"] for f in fl))
+check("capteurs : 20 kbit/s chacun, paquets de 100 o",
+      all("-b 20K -l 100" in f["opts"] for f in fl if f["groupe"] == "mmtc"))
 check("best-effort : hbe -> ran 20 Mbit/s",
       any(f["groupe"] == "best-effort" and f["client"] == "hbe" and f["dst"] == "10.0.0.1"
-          and "-b 20M" in f["opts"] for f in fl))
+          and "-b 20000K" in f["opts"] for f in fl))
+# Chaque slice 5G doit tenir dans son minimum SUR LE FIL (surcoût GTP-U compris)
 mins = {s["id"]: s["min_mbps"] for s in cfg["slices"]}
-check("débits demandés <= minimums garantis (embb 6, urllc 1, mmtc 20 x 0,04)",
-      6 <= mins["embb"] and 1 <= mins["urllc"] and 20 * 0.04 <= mins["mmtc"])
+fil = {g: sur_le_fil(*DEMANDES[g]) for g in ("embb", "urllc", "mmtc")}
+fil["mmtc"] *= 20
+check("surcoût : 1 Mbit/s en paquets de 200 o = 1,43 Mbit/s sur le fil", abs(sur_le_fil(1, 200) - 1.43) < 1e-9)
+check("ancien scénario (mesure n°1) dépassait : urllc 1M/200 o > 1, mmtc 20x40k/100 o > 1",
+      sur_le_fil(1, 200) > mins["urllc"] and 20 * sur_le_fil(0.04, 100) > mins["mmtc"])
+for g in ("embb", "urllc", "mmtc"):
+    check("%s : %.2f Mbit/s sur le fil <= minimum %s" % (g, fil[g], mins[g]), fil[g] <= mins[g])
+
+# Compteurs tc des files HTB (OVS : file N = classe 1:N+1, en hexadécimal)
+tc_txt = """class htb 1:1 parent 1:fffe prio 0 rate 6Mbit ceil 10Mbit burst 1563b cburst 1563b 
+ Sent 15000000 bytes 10000 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+class htb 1:fffe root rate 10Mbit ceil 10Mbit burst 1600b cburst 1600b 
+ Sent 99999999 bytes 99999 pkt (dropped 0, overlimits 0 requeues 0) 
+class htb 1:5 parent 1:fffe prio 0 rate 1Mbit ceil 3Mbit burst 1600b cburst 1600b 
+ Sent 2500000 bytes 2000 pkt (dropped 31377, overlimits 0 requeues 0) 
+class htb 1:a parent 1:fffe prio 0 rate 1Mbit ceil 1Mbit burst 1600b cburst 1600b 
+ Sent 10 bytes 1 pkt (dropped 0, overlimits 0 requeues 0) 
+"""
+tc = parse_tc(tc_txt)
+check("tc : classe 1:1 = file q0", tc.get(0) == (15000000, 10000, 0))
+check("tc : classe 1:5 = file q4, 31377 rejetés", tc.get(4) == (2500000, 2000, 31377))
+check("tc : classe 1:a (hexadécimal) = file q9", 9 in tc)
+check("tc : racine 1:fffe ignorée", len(tc) == 3)
+d = diff_tc({0: (5000000, 0, 0)}, {0: (15000000, 0, 4)}, 10)
+check("tc : 10 Mo en 10 s = 8 Mbit/s, 4 rejetés", abs(d[0][0] - 8.0) < 1e-9 and d[0][1] == 4)
 
 # Fichiers nécessaires au lancement
 for nf in NF_ORDRE:
