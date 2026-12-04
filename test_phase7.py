@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from slice_config import load
-from lancer_5g import (DEMANDES, sur_le_fil, parse_tc, diff_tc, mongo_pret, sans_couleurs, ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
+from lancer_5g import (ping_detail, DUREE, DEMANDES, sur_le_fil, parse_tc, diff_tc, mongo_pret, sans_couleurs, ue_slices, passerelle, parse_ue_ips, parse_ping, lire_iperf,
                        agreger, scenario, NF_ORDRE, UPFS, UES, G5, UERANSIM)
 
 cfg = load("slices.json")
@@ -60,6 +60,19 @@ check("couleurs retirées", sans_couleurs("*** \x1b[33m22\x1b[39m abonnes") == "
 p = parse_ping("14 packets transmitted, 14 received, 0% packet loss, time 13017ms\n"
                "rtt min/avg/max/mdev = 8.412/9.873/12.004/0.910 ms")
 check("ping : latence moyenne 9.873 ms, 0 % pertes", p == (9.873, 0.0))
+sortie_ping = """64 bytes from 10.46.0.2: icmp_seq=1 ttl=63 time=3012 ms
+64 bytes from 10.46.0.2: icmp_seq=2 ttl=63 time=2012 ms
+64 bytes from 10.46.0.2: icmp_seq=3 ttl=63 time=16.2 ms
+64 bytes from 10.46.0.2: icmp_seq=4 ttl=63 time=14.8 ms
+64 bytes from 10.46.0.2: icmp_seq=5 ttl=63 time=15.0 ms
+5 packets transmitted, 5 received, 0% packet loss, time 4005ms
+rtt min/avg/max/mdev = 14.8/1014.0/3012/1200 ms"""
+pd = ping_detail(sortie_ping)
+check("ping détaillé : 5 latences, 1er ping 3012 ms", len(pd["rtts"]) == 5 and pd["premier"] == 3012.0)
+check("ping détaillé : min 14.8, max 3012, médiane 16.2", (pd["min"], pd["max"], pd["mediane"]) == (14.8, 3012.0, 16.2))
+check("ping détaillé : moyenne 1014 (gonflée par les 2 premiers)", abs(pd["moyenne"] - 1014.0) < 1e-9)
+check("ping détaillé : médiane paire", ping_detail("time=10 ms\ntime=20 ms\n0% packet loss")["mediane"] == 15.0)
+check("ping détaillé sans réponse : None", ping_detail("100% packet loss")["moyenne"] is None)
 check("ping sans réponse : None, 100 %",
       parse_ping("14 packets transmitted, 0 received, 100% packet loss") == (None, 100.0))
 
@@ -120,6 +133,9 @@ check("tc : classe 1:a (hexadécimal) = file q9", 9 in tc)
 check("tc : racine 1:fffe ignorée", len(tc) == 3)
 d = diff_tc({0: (5000000, 0, 0)}, {0: (15000000, 0, 4)}, 10)
 check("tc : 10 Mo en 10 s = 8 Mbit/s, 4 rejetés", abs(d[0][0] - 8.0) < 1e-9 and d[0][1] == 4)
+src = open("lancer_5g.py").read()
+check("tc : divisé par DUREE (%d s de trafic), pas par la durée totale" % DUREE,
+      "diff_tc(tc_avant, tc_apres, DUREE)" in src and "t0 = time.time()" not in src)
 
 # Fichiers nécessaires au lancement
 for nf in NF_ORDRE:

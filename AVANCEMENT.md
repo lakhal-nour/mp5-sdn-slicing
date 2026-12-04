@@ -17,7 +17,7 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ⬜ | |
 
-**Prochaine étape :** au choix : corriger l'affichage tc + relever min/max de la latence du robot ; ou phase 8 (bonus : panne de s2, refus d'admission).
+**Prochaine étape :** refaire `mesure5g avec` pour expliquer la latence du robot, puis phase 8 (bonus : panne de s2, refus d'admission).
 
 ## Topologie (partie 2)
 
@@ -148,6 +148,8 @@ dans les deux cas : la différence vient uniquement de la répartition.
 - *Latence du robot avec slicing (286 ms)* plus haute que sans charge (~15 ms). Cause non vérifiée ; piste : le
   1er ping d'un nouveau flux attend l'installation des règles par Ryu, ce qui gonfle la moyenne. À vérifier en
   relevant aussi min et max.
+- *Correction (2026-12-04)* : les compteurs tc sont maintenant divisés par les 20 s de trafic ; la mesure enregistre
+  chaque ping du robot (moyenne, médiane, min, max, 1er ping). `test_phase7.py` 59/59 ✅. À refaire : `mesure5g avec`.
 
 ### Partie 2 – 5G, mesure n°1 : scénario mal dimensionné (2026-12-04)
 

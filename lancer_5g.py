@@ -92,6 +92,21 @@ def sans_couleurs(texte):
     return re.sub(r"\x1b\[[0-9;]*m", "", texte)
 
 
+def ping_detail(sortie):
+    """Sortie de ping -> dict : liste des latences (ms), moyenne, mediane, min, max,
+    1er ping, pertes %. Les valeurs sont None si aucune reponse."""
+    rtts = [float(x) for x in re.findall(r"time=([\d.]+) ms", sortie)]
+    pertes = parse_ping(sortie)[1]
+    if not rtts:
+        return {"rtts": [], "moyenne": None, "mediane": None, "min": None, "max": None,
+                "premier": None, "pertes": pertes}
+    tri = sorted(rtts)
+    n = len(tri)
+    mediane = tri[n // 2] if n % 2 else (tri[n // 2 - 1] + tri[n // 2]) / 2
+    return {"rtts": rtts, "moyenne": sum(rtts) / n, "mediane": mediane, "min": tri[0],
+            "max": tri[-1], "premier": rtts[0], "pertes": pertes}
+
+
 def parse_ping(sortie):
     """Sortie de ping -> (latence moyenne ms ou None, pertes %)."""
     m = re.search(r"([\d.]+)% packet loss", sortie)
@@ -321,7 +336,6 @@ def mesurer(net, ue_ips, etiquette, port_goulot="s1-eth1"):
          % (etiquette, DEMANDE["embb"], DEMANDE["urllc"], DEMANDE["mmtc"], DEMANDE["best-effort"], DUREE))
     tc_cmd = ["tc", "-s", "class", "show", "dev", port_goulot]
     tc_avant = parse_tc(subprocess.run(tc_cmd, stdout=subprocess.PIPE, universal_newlines=True).stdout)
-    t0 = time.time()
 
     # Serveurs iperf3 dans ran, lies a l'IP de chaque UE (le trafic passe par le tunnel)
     for f in flux:
@@ -336,10 +350,11 @@ def mesurer(net, ue_ips, etiquette, port_goulot="s1-eth1"):
     ping = None
     if ue_ips.get("urllc"):
         info("*** Latence du robot (ping srv -> %s pendant la congestion)\n" % ue_ips["urllc"][0])
-        ping = parse_ping(srv.cmd("ping -c %d -i 1 %s" % (DUREE - 6, ue_ips["urllc"][0])))
+        ping = ping_detail(srv.cmd("ping -c %d -i 1 %s" % (DUREE - 6, ue_ips["urllc"][0])))
     time.sleep(6)
     tc_apres = parse_tc(subprocess.run(tc_cmd, stdout=subprocess.PIPE, universal_newlines=True).stdout)
-    files = diff_tc(tc_avant, tc_apres, time.time() - t0)
+    # Les flux durent DUREE s : on divise par DUREE, pas par toute la duree de la mesure
+    files = diff_tc(tc_avant, tc_apres, DUREE)
 
     # Rapports (celui du best-effort peut arriver en retard)
     res, limite = {}, time.time() + 40
@@ -371,9 +386,16 @@ def mesurer(net, ue_ips, etiquette, port_goulot="s1-eth1"):
         donnees["slices"][g] = {"demande": DEMANDE[g], "recu": round(a[0], 2),
                                 "gigue": round(a[1], 2), "pertes": round(a[2], 1)}
     if ping is not None:
-        lat = "%.1f ms" % ping[0] if ping[0] is not None else "aucune reponse"
-        lignes.append("Latence robot (urllc) : %s, pertes ping %.0f %%" % (lat, ping[1]))
-        donnees["urllc_latence_ms"], donnees["urllc_ping_pertes"] = ping
+        if ping["moyenne"] is None:
+            lignes.append("Latence robot (urllc) : aucune reponse, pertes ping %.0f %%" % ping["pertes"])
+        else:
+            lignes.append("Latence robot (urllc) : moyenne %.1f ms, mediane %.1f ms, min %.1f, max %.1f, "
+                          "1er ping %.1f ms, pertes ping %.0f %%"
+                          % (ping["moyenne"], ping["mediane"], ping["min"], ping["max"],
+                             ping["premier"], ping["pertes"]))
+            lignes.append("  chaque ping (ms) : " + " ".join("%.0f" % r for r in ping["rtts"]))
+        donnees["urllc_latence_ms"], donnees["urllc_ping_pertes"] = ping["moyenne"], ping["pertes"]
+        donnees["urllc_ping"] = ping
     if files:
         noms = {0: "embb", 1: "urllc", 2: "mmtc", 3: "control", 4: "best-effort"}
         lignes += ["", "Files du goulot %s (compteurs tc, en-tetes compris)" % port_goulot,
