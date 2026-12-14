@@ -27,9 +27,11 @@ Ne jamais lancer `sudo mn -c` après Ryu (il tue ryu-manager). Partie 1 : `sudo 
   chemins, chemin de secours (candidate_paths, choose_path, port_links)
 - slicing.py : Ryu, lit SLICES_FILE (hôtes, goulot, slices), proxy ARP, reroutage sur panne (PortStatus + cookie)
 - qos_from_slices.py : files HTB générées depuis le fichier de slices (`--dry-run` sans sudo)
+- API REST dans slicing.py (port 8080) : GET/PUT/DELETE /slices[/id], contrôle d'admission à chaud ;
+  ovsdb_queues.py modifie les files par OVSDB (topo.py fait `set-manager ptcp:6640:127.0.0.1`) ; test_api.py
 - lancer_5g.py : 5G dans Mininet (MongoDB/abonnés/cœur dans cp, ogstun + UPF, gNB + 22 UE), mesures, test de panne
 - 5g/gen_5g_configs.py → 5g/cp, upf, ran, add_subscribers.sh ; 5g/PHASE3.md ; 5g/run/ (db + logs, non commité)
-- Tests (sans sudo, 161) : test_slices.py, test_step2.py, test_phase5.py … test_phase8.py
+- Tests (sans sudo, 200) : test_slices.py, test_step2.py, test_phase5.py … test_phase8.py, test_api.py
 
 ## Principe de la partie 2
 - Open5GS décide QUI est dans quelle slice (abonnement, S-NSSAI) et choisit l'UPF (par DNN).
@@ -61,7 +63,7 @@ Abonnés : 999700000000001 (embb), 999700000000002 (urllc), 999700000000101..120
 6. Files HTB depuis slices.json ✅  7. 5G dans Mininet + mesures ✅  8. Bonus panne s2 + refus d'admission ✅
 Résultat clé (mesure n°2, scénario embb 5,5M / urllc 0,6M / mmtc 20×20k / best-effort 20M) : avec slicing
 0 % de pertes pour les 3 slices 5G (sans : 40 à 52 %) ; panne s1-s2 → coupure 0,2 s, reroutage par s3.
-Reste à faire : compte rendu pour la prof (s'appuyer sur AVANCEMENT.md). Dépôt GitHub public :
+Compte rendu rédigé. Démo le 2026-12-26. Phase 9 (bonus) ✅ : API REST slices à chaud, testée dans Mininet (8 → 4 → 8 Mbit/s sans coupure). Dépôt GitHub public :
 github.com/lakhal-nour/mp5-sdn-slicing.
 
 ## Pièges

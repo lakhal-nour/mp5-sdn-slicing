@@ -143,6 +143,9 @@ def main():
 
         # Files HTB generees depuis slices.json (une par slice)
         subprocess.call([sys.executable, os.path.join(HERE, "qos_from_slices.py"), SLICES_FILE])
+        # API REST de Ryu (slices a chaud) : elle modifie les files par OVSDB,
+        # ouvert en TCP sur la machine seulement (127.0.0.1)
+        subprocess.call("ovs-vsctl set-manager ptcp:6640:127.0.0.1", shell=True)
         preparer_hotes(net)
 
         info("*** Test de connectivite\n")
@@ -165,6 +168,7 @@ def main():
         if cinq_g is not None:
             cinq_g.arreter()
         subprocess.call("ovs-vsctl --if-exists clear port %s qos" % qos_port, shell=True)
+        subprocess.call("ovs-vsctl del-manager", shell=True)
         net.stop()
         subprocess.call("ovs-vsctl --all destroy qos -- --all destroy queue", shell=True)
 

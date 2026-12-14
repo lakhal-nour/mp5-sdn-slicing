@@ -17,14 +17,31 @@ Variable d'environnement SLICING :
   SLICING=1 (defaut) : slicing active.
   SLICING=0          : tout passe par le meme chemin et la meme file
                        (reseau "sans slicing", pour comparer).
+
+API REST (port 8080 de la VM, Ryu lance avec --network host) : gerer les slices a chaud.
+  GET    /slices          -> liste des slices, capacite, somme des minimums
+  GET    /slices/<id>     -> une slice
+  PUT    /slices/<id>     -> modifier min_mbps, max_mbps, path, description
+                             ex. curl -X PUT -d '{"min_mbps": 4}' localhost:8080/slices/embb
+  DELETE /slices/<id>     -> supprimer (son trafic passe en best-effort)
+Chaque demande repasse le controle d'admission (somme des minimums <= capacite) :
+refusee, rien ne change. Les debits sont changes dans la file HTB existante
+(OVSDB, ovsdb_queues.py) : le flux n'est pas coupe. Un changement de chemin
+efface les regles des flux, qui sont reinstallees au paquet suivant.
+Les changements ne sont pas ecrits dans le fichier de slices.
 """
+import json
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)    # pour que "import slice_config" marche sous ryu-manager
 
+import ovsdb_queues
 import slice_config
+from qos_from_slices import bits, port_name
+from ryu import cfg as ryu_cfg
+from ryu.app.wsgi import ControllerBase, Response, WSGIApplication, route
 from ryu.base import app_manager
 from ryu.controller import ofp_event
 from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
@@ -33,6 +50,9 @@ from ryu.ofproto import ofproto_v1_3
 
 SLICING = os.environ.get("SLICING", "1") != "0"
 CONFIG_FILE = os.environ.get("SLICES_FILE", os.path.join(HERE, "slices.json"))
+# Base de configuration d'OVS (ouverte par topo.py : ovs-vsctl set-manager ptcp:6640:127.0.0.1)
+_h, _p = os.environ.get("OVSDB_ADDR", "127.0.0.1:6640").rsplit(":", 1)
+OVSDB_ADDR = (_h, int(_p))
 
 # ----------------------------------------------------------------------
 # Liens entre switches (losange identique dans les deux parties).
@@ -55,6 +75,7 @@ COOKIE = 0x5d1c       # marque les regles des flux (pour les effacer apres une p
 
 class SlicingController(app_manager.RyuApp):
     OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
+    _CONTEXTS = {"wsgi": WSGIApplication}
 
     def __init__(self, *args, **kwargs):
         super(SlicingController, self).__init__(*args, **kwargs)
@@ -71,6 +92,9 @@ class SlicingController(app_manager.RyuApp):
             sys.stderr.flush()
             os._exit(1)
         self.hosts = slice_config.hosts_by_ip(self.cfg)
+        self.ue_routes = slice_config.ue_routes(self.cfg)   # gardees meme si une slice est supprimee
+        self.ovsdb = ovsdb_queues.Ovsdb(OVSDB_ADDR)
+        kwargs["wsgi"].register(SliceApi, {"ctrl": self})
         self.qos_sw, self.qos_port = slice_config.bottleneck(self.cfg)
         self.logger.info("=== Controleur MP5 demarre, slicing %s ===",
                          "ACTIVE" if SLICING else "DESACTIVE")
@@ -79,6 +103,7 @@ class SlicingController(app_manager.RyuApp):
                              s["id"], s["path"], s["queue"], s["min_mbps"], s["max_mbps"])
         self.logger.info("Fichier %s : %d hotes, files sur s%d port %d",
                          CONFIG_FILE, len(self.hosts), self.qos_sw, self.qos_port)
+        self.logger.info("API REST : http://127.0.0.1:%d/slices", ryu_cfg.CONF.wsapi_port)
 
     # ------------------------------------------------------------------
     # 1. Un switch se connecte : on lui donne la regle par defaut
@@ -153,8 +178,8 @@ class SlicingController(app_manager.RyuApp):
         ip = pkt.get_protocol(ipv4.ipv4)
         if ip is None:
             return      # IPv6, LLDP : on ignore
-        src = slice_config.locate(self.cfg, ip.src)
-        dst = slice_config.locate(self.cfg, ip.dst)
+        src = slice_config.locate(self.cfg, ip.src, self.ue_routes)
+        dst = slice_config.locate(self.cfg, ip.dst, self.ue_routes)
         if src is None or dst is None:
             return      # adresse ni hote ni UE d'une slice : on ignore
 
@@ -275,3 +300,94 @@ class SlicingController(app_manager.RyuApp):
         dp.send_msg(parser.OFPPacketOut(
             datapath=dp, buffer_id=ofp.OFP_NO_BUFFER,
             in_port=msg.match["in_port"], actions=actions, data=msg.data))
+
+    # ------------------------------------------------------------------
+    # API REST : modifier / supprimer une slice a chaud
+    # Chaque methode renvoie (code HTTP, reponse JSON).
+    # ------------------------------------------------------------------
+    def api_state(self):
+        return {"slicing": SLICING,
+                "capacity_mbps": self.cfg["link_capacity_mbps"],
+                "total_min_mbps": slice_config.total_min(self.cfg),
+                "paths": sorted(self.cfg["paths"]),
+                "slices": self.cfg["slices"]}
+
+    def api_update(self, sid, changes):
+        if not SLICING:
+            return 409, {"error": "slicing desactive (SLICING=0) : rien a modifier"}
+        old = slice_config.find_slice(self.cfg, sid)
+        try:
+            new_cfg = slice_config.update_slice(self.cfg, sid, changes)
+        except KeyError:
+            return 404, {"error": "slice inconnue : %s" % sid}
+        except slice_config.ConfigError as e:
+            self.logger.warning("API : modification de %s REFUSEE : %s", sid, e)
+            return 400, {"error": "refuse : %s" % e}
+        new = slice_config.find_slice(new_cfg, sid)
+        # 1. Debits : modifier la file HTB existante (pas de coupure)
+        if (new["min_mbps"], new["max_mbps"]) != (old["min_mbps"], old["max_mbps"]):
+            try:
+                self.ovsdb.set_queue_rates(port_name(self.cfg), new["queue"],
+                                           bits(new["min_mbps"]), bits(new["max_mbps"]))
+            except ovsdb_queues.OvsdbError as e:
+                self.logger.error("API : file q%d non modifiee : %s", new["queue"], e)
+                return 503, {"error": "file non modifiee : %s" % e}
+        self.cfg = new_cfg
+        self.logger.warning("API : slice %s modifiee : min %s -> %s, max %s -> %s Mbit/s, "
+                            "chemin %s -> %s (somme des minimums %s / %s)",
+                            sid, old["min_mbps"], new["min_mbps"], old["max_mbps"],
+                            new["max_mbps"], old["path"], new["path"],
+                            slice_config.total_min(new_cfg), new_cfg["link_capacity_mbps"])
+        # 2. Chemin : effacer les regles, les flux sont reclasses au paquet suivant
+        if new["path"] != old["path"]:
+            self.flush_flows()
+        return 200, new
+
+    def api_delete(self, sid):
+        if not SLICING:
+            return 409, {"error": "slicing desactive (SLICING=0) : rien a supprimer"}
+        try:
+            new_cfg = slice_config.delete_slice(self.cfg, sid)
+        except KeyError:
+            return 404, {"error": "slice inconnue : %s" % sid}
+        except slice_config.ConfigError as e:
+            return 400, {"error": "refuse : %s" % e}
+        self.cfg = new_cfg
+        self.logger.warning("API : slice %s SUPPRIMEE, son trafic passe en %s",
+                            sid, slice_config.default_slice(new_cfg)["id"])
+        self.flush_flows()      # les flux de la slice sont reclasses (best-effort)
+        return 200, {"deleted": sid}
+
+
+def _json(code, body):
+    return Response(status=code, content_type="application/json", charset="utf-8",
+                    body=(json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+class SliceApi(ControllerBase):
+    """Routes HTTP de l'API ; le travail est fait par le controleur."""
+
+    def __init__(self, req, link, data, **config):
+        super(SliceApi, self).__init__(req, link, data, **config)
+        self.ctrl = data["ctrl"]
+
+    @route("slices", "/slices", methods=["GET"])
+    def list_slices(self, req, **kwargs):
+        return _json(200, self.ctrl.api_state())
+
+    @route("slices", "/slices/{sid}", methods=["GET"])
+    def get_slice(self, req, sid, **kwargs):
+        sl = slice_config.find_slice(self.ctrl.cfg, sid)
+        return _json(200, sl) if sl else _json(404, {"error": "slice inconnue : %s" % sid})
+
+    @route("slices", "/slices/{sid}", methods=["PUT"])
+    def put_slice(self, req, sid, **kwargs):
+        try:
+            changes = json.loads(req.body.decode("utf-8") or "{}")
+        except ValueError:
+            return _json(400, {"error": "corps JSON invalide"})
+        return _json(*self.ctrl.api_update(sid, changes))
+
+    @route("slices", "/slices/{sid}", methods=["DELETE"])
+    def delete_slice(self, req, sid, **kwargs):
+        return _json(*self.ctrl.api_delete(sid))

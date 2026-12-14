@@ -16,8 +16,10 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 6 | Files HTB générées depuis `slices.json` | ✅ vérifié dans Mininet | 2026-12-04 |
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ✅ | 2026-12-04 |
+| 9 | Bonus : API REST pour modifier / supprimer une slice à chaud | ✅ vérifié dans Mininet (sans coupure) | 2026-12-14 |
 
-**Prochaine étape :** toutes les phases sont faites. Reste : rédiger le rapport (résultats, QoS vs slicing, limites).
+**Prochaine étape :** préparer le scénario de démo (26 décembre) « vidéo 6 → 4 → 6 » avec l'API. Le compte rendu
+est rédigé.
 
 ## Topologie (partie 2)
 
@@ -301,6 +303,116 @@ capteurs 20 × 20 kbit/s (100 o → ~0,7 ≤ 1). La mesure relève aussi les com
   le conteneur) ✅.
 - Tests : `test_phase8.py` 24/24 ✅ (et 137 tests des phases précédentes toujours OK).
 
+### Phase 9 – Bonus : API REST pour gérer les slices à chaud (2026-12-14)
+**But** : montrer le côté programmable du SDN. Jusqu'ici les slices étaient fixées au démarrage par
+`slices.json` ; avec l'API, on les change pendant que le trafic passe (ex. vidéo 6 → 4 Mbit/s sans coupure).
+
+**Requêtes** (port 8080 de la VM ; Ryu est lancé avec `--network host`)
+
+| Requête | Effet |
+|---|---|
+| `GET /slices` | liste des slices, capacité, somme des minimums |
+| `GET /slices/embb` | une slice |
+| `PUT /slices/embb` + `{"min_mbps": 4, "max_mbps": 4}` | change débit min / max, chemin (`path`) ou `description` |
+| `DELETE /slices/mmtc` | supprime la slice : son trafic passe en best-effort, ses UE restent joignables |
+
+Exemple : `curl -X PUT -d '{"min_mbps": 4}' localhost:8080/slices/embb`
+- Chaque demande repasse **le contrôle d'admission** : `embb` à 9 Mbit/s → refus « somme des minimums (12.5) >
+  capacité (10) » (HTTP 400), rien ne change. Interdit : supprimer best-effort, changer le numéro de file.
+- Débit modifié → la **file HTB existante** est modifiée (pas recréée) : le flux ne doit pas être coupé.
+- Chemin modifié → les règles des flux sont effacées ; elles sont réinstallées au paquet suivant (nouveau chemin).
+- Les changements restent en mémoire (le fichier `slices.json` n'est pas modifié).
+
+**OVSDB : pourquoi l'API en a besoin**
+
+OVSDB (Open vSwitch Database) est à la fois la **base de configuration** d'Open vSwitch (programme `ovsdb-server`,
+qui tourne avec OVS) et le **protocole** normalisé pour la lire et la modifier (RFC 7047, messages JSON sur TCP).
+Ce n'est pas une bibliothèque. Comme OpenFlow, c'est un protocole entre un contrôleur et un switch, mais pour
+autre chose :
+
+```
+                 Ryu (contrôleur)
+                  │            │
+     OpenFlow     │            │   OVSDB
+   (port 6653)    │            │  (port 6640)
+  « que faire de  │            │  « comment est construit
+   chaque paquet »│            │   le switch »
+                  ▼            ▼
+   ┌──────────────────────────────────────────┐
+   │  Open vSwitch                            │
+   │  table des flux      base de configuration│
+   │  (règles)            (ports, QoS, files, │
+   │                       débits min / max)  │
+   └──────────────────────────────────────────┘
+```
+
+| | OpenFlow | OVSDB |
+|---|---|---|
+| Rôle | ce que devient **chaque paquet** | **comment le switch est construit** |
+| Exemple | « ce flux sort par le port 4, dans la file q0 » | « la file q0 a un minimum de 6 Mbit/s, un maximum de 10 » |
+| Analogie | l'agent qui indique la voie à chaque voiture | le service qui fixe la largeur des voies |
+| Dans le projet | Ryu depuis le début | `ovs-vsctl` (dans `qos_from_slices.py`), et maintenant l'API |
+
+- OpenFlow peut seulement dire « mets ce paquet dans la file q0 » ; il ne sait pas changer le débit d'une file.
+  Ce débit est rangé dans OVSDB : pour « vidéo 6 → 4 », il faut écrire dans OVSDB.
+- `ovs-vsctl` n'est qu'un client OVSDB en ligne de commande. Ryu tourne dans Docker, sans `ovs-vsctl`, et la
+  bibliothèque OVSDB de Ryu ne connaît pas les colonnes QoS : `ovsdb_queues.py` parle donc directement le protocole
+  (environ 100 lignes, bibliothèque standard).
+- `topo.py` ouvre la base en TCP **seulement en local** (`ovs-vsctl set-manager ptcp:6640:127.0.0.1`) et la
+  referme à la fin (`del-manager`).
+
+Trajet d'une requête :
+```
+curl PUT embb min 4
+   → Ryu (API) : contrôle d'admission OK ?
+   → OVSDB : « file q0 : min-rate = 4000000 »
+   → Open vSwitch change la classe HTB du goulot (s1-eth1)
+   → le flux vidéo reste dans la même file, avec le nouveau débit : pas de coupure
+```
+
+**Fichiers**
+- `ovsdb_queues.py` (nouveau) : client OVSDB (lire les files d'un port, modifier min-rate / max-rate d'une file).
+- `slice_config.py` : `update_slice`, `delete_slice` (sur une copie, validée en entier : si refus, rien ne change),
+  `ue_routes` (plages d'UE retenues au démarrage : une slice supprimée ne rend pas ses UE injoignables).
+- `slicing.py` : routes REST (`SliceApi`), `api_update`, `api_delete`, journal « API : slice embb modifiee … ».
+- `topo.py` : ouvre / ferme OVSDB en local.
+- `test_api.py` : 39 tests (logique + client OVSDB face à un faux serveur) ; 200 tests au total ✅.
+
+**Vérifié sans Mininet** : Ryu dans Docker branché sur une base OVSDB de test (`ovsdb-server` lancé sans sudo,
+5 files créées comme `qos_from_slices.py`) : GET, PUT 6 → 4 (file q0 bien à 4 Mbit/s dans la base), refus
+d'admission, champ interdit, JSON invalide, chemin inconnu, slice inconnue (404), DELETE mmtc, refus de supprimer
+best-effort ✅.
+
+**Test réel dans Mininet (2026-12-14, Ryu SLICING=1, sans la 5G)** ✅
+- Flux « vidéo » UDP 8 Mbit/s upf1 → ran (reconnu embb par l'IP de upf1, file q0), mesuré côté ran chaque seconde
+  (`ran iperf3 -c 10.0.0.11 -u -b 8M -t 45 -i 1 -R`) ; best-effort UDP 20 Mbit/s hbe → ran en fond.
+- t ≈ 5 s : `curl -X PUT -d '{"min_mbps": 4, "max_mbps": 4}' localhost:8080/slices/embb` ;
+  t ≈ 23 s : `curl -X PUT -d '{"min_mbps": 6, "max_mbps": 10}' localhost:8080/slices/embb`.
+
+  | Temps | Débit reçu | Pertes | Explication |
+  |---|---|---|---|
+  | 0-5 s | 8,0 Mbit/s | 0 % | normal (min 6, max 10) |
+  | 5-6 s | 4,8 | 0 % | max → 4 : effet dans la seconde |
+  | 6-11 s | 3,9 | 0 % | le surplus attend dans la file q0 |
+  | 11-23 s | 3,9 | 51 % | file pleine : le surplus (8 − 4) est jeté |
+  | 23-29 s | 9,7 | 0 % | max → 10 : la file accumulée se vide (rattrapage) |
+  | 30-45 s | 8,0 | 0 % | retour à la normale |
+
+- **Aucune seconde à 0, iperf3 jamais interrompu : changement à chaud sans coupure** ✅. Total : 6,64 Mbit/s reçus en
+  moyenne, 17 % de pertes (toutes pendant le plafond, attendu : 8 Mbit/s envoyés dans 4).
+- Best-effort : 2,14 Mbit/s en moyenne sur 70 s (≈ 1,8 normalement, jusqu'à son max de 3 pendant le plafond d'embb,
+  presque rien pendant les ~6 s de rattrapage d'embb).
+- OVS : la file q0 repasse bien à `min-rate=6000000, max-rate=10000000` (`sudo ovs-vsctl list queue`).
+- Refus à chaud : `{"min_mbps": 9, "max_mbps": 10}` → « REFUSEE : somme des minimums (12.5) > capacité (10) ».
+- Journal Ryu : `API : slice embb modifiee : min 6 -> 4, max 10 -> 4 Mbit/s … (somme des minimums 7.5 / 10)`.
+
+**Analyse**
+- Le **minimum** est une garantie, pas une limite : avec min 6 / max 10, embb peut monter à 10 si les autres
+  n'utilisent pas leur part. Pour un effet visible en démo, changer aussi le **maximum** (plafond).
+- **File trop longue** : pendant le plafond, environ 2 000 paquets (≈ 355 paquets/s en trop pendant ~6 s) ont été
+  mis en attente avant la première perte. Estimation (non mesurée) : plusieurs secondes de retard ajouté. Pour une
+  vraie vidéo ce retard serait gênant ; réduire la longueur de la file serait une amélioration.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
@@ -315,7 +427,10 @@ sudo python3 topo.py          # ou : sudo python3 topo.py seul (sans Ryu)
 Partie 2 avec la 5G (à chaque séance, avant le reste) : `sudo systemctl stop 'open5gs-*' mongod`, puis
 nettoyage → Ryu (`-e SLICING=1` ou `0`) → `sudo python3 topo.py 5g` ou `sudo python3 topo.py mesure5g avec|sans`.
 
-Tests (sans sudo) : `python3 test_slices.py && python3 test_step2.py && python3 test_phase5.py && python3 test_phase6.py && python3 test_phase7.py && python3 test_phase8.py`
+Tests (sans sudo) : `python3 -B test_slices.py && python3 -B test_step2.py && python3 -B test_phase5.py && python3 -B test_phase6.py && python3 -B test_phase7.py && python3 -B test_phase8.py && python3 -B test_api.py`
+
+API REST (Ryu + `sudo python3 topo.py` lancés) : `curl localhost:8080/slices` ;
+`curl -X PUT -d '{"min_mbps": 4, "max_mbps": 4}' localhost:8080/slices/embb` ; `curl -X DELETE localhost:8080/slices/mmtc`
 
 Bonus : `sudo python3 topo.py panne5g` (Ryu SLICING=1) ; refus : `python3 qos_from_slices.py slices_refus.json --dry-run`
 
@@ -327,4 +442,7 @@ Voir les files sans les créer : `python3 qos_from_slices.py --dry-run`
 - NAT, iptables et sysctl ne survivent pas au redémarrage.
 - Isolation « douce » dans le transport (liens partagés, seule la file du goulot réserve du débit).
 - La comparaison « sans / avec » ne sépare pas l'effet de la QoS seule de celui du slicing complet.
+- Après une baisse de débit, la file HTB garde beaucoup de paquets en attente (environ 2 000) : retard élevé
+  pendant le plafond, puis rattrapage au-dessus du débit envoyé quand le plafond remonte.
+- API REST sans authentification (acceptable en local pour la démo) ; changements non sauvegardés dans le fichier.
 - Les garanties HTB s'appliquent sur le fil : le surcoût GTP-U (jusqu'à × 1,9 pour les petits paquets) doit être prévu dans les minimums.

@@ -8,6 +8,7 @@ Une slice (non par defaut) est reconnue par un ou plusieurs criteres de "match" 
   - "subnet" : plage d'adresses des UE de la slice (servie par l'hote "ip") ;
   - "port"   : port TCP/UDP applicatif (partie 1).
 """
+import copy
 import ipaddress
 import json
 
@@ -193,16 +194,25 @@ def bottleneck(cfg):
     return switch_number(b["switch"]), b["port"]
 
 
-def locate(cfg, ip):
+def ue_routes(cfg):
+    """[(plage des UE, IP de l'hôte qui la sert)] d'après les slices.
+    Slicing.py les garde au démarrage : une slice supprimée par l'API
+    ne rend pas ses UE injoignables (leur trafic passe en best-effort)."""
+    return [(ipaddress.ip_network(s["match"]["subnet"]), s["match"]["ip"])
+            for s in cfg["slices"] if "subnet" in s.get("match", {})]
+
+
+def locate(cfg, ip, routes=None):
     """Hôte vers lequel envoyer un paquet destiné à cette IP :
-    l'hôte lui-même, ou l'UPF qui sert la plage de l'UE. None si inconnue."""
+    l'hôte lui-même, ou l'UPF qui sert la plage de l'UE. None si inconnue.
+    routes : résultat de ue_routes() (par défaut, calculé depuis cfg)."""
     hosts = hosts_by_ip(cfg)
     if ip in hosts:
         return hosts[ip]
-    for s in cfg["slices"]:
-        m = s.get("match", {})
-        if "subnet" in m and ipaddress.ip_address(ip) in ipaddress.ip_network(m["subnet"]):
-            return hosts[m["ip"]]
+    addr = ipaddress.ip_address(ip)
+    for net, host_ip in (routes if routes is not None else ue_routes(cfg)):
+        if addr in net:
+            return hosts[host_ip]
     return None
 
 
@@ -256,3 +266,57 @@ def port_links(links):
     """{(switch, voisin): port} -> {(switch, port): frozenset({switch, voisin})} :
     quel lien est derrière chaque port d'un switch."""
     return {(sw, port): frozenset((sw, nbr)) for (sw, nbr), port in links.items()}
+
+
+# ----------------------------------------------------------------------
+# Modifications à chaud (API REST de slicing.py)
+# Chaque fonction travaille sur une COPIE et la valide entièrement
+# (contrôle d'admission compris) : en cas de refus, cfg reste inchangé.
+# ----------------------------------------------------------------------
+MODIFIABLE = ("min_mbps", "max_mbps", "path", "description")
+
+
+def find_slice(cfg, sid):
+    """La slice d'identifiant sid, ou None."""
+    return next((s for s in cfg["slices"] if s.get("id") == sid), None)
+
+
+def total_min(cfg):
+    return sum(s["min_mbps"] for s in cfg["slices"])
+
+
+def update_slice(cfg, sid, changes):
+    """Nouvelle configuration où la slice sid a reçu les changements
+    (min_mbps, max_mbps, path, description). Lève ConfigError si refusé."""
+    if find_slice(cfg, sid) is None:
+        raise KeyError(sid)
+    if not isinstance(changes, dict) or not changes:
+        raise ConfigError("rien à modifier (champs possibles : %s)" % ", ".join(MODIFIABLE))
+    unknown = sorted(set(changes) - set(MODIFIABLE))
+    if unknown:
+        raise ConfigError("champ non modifiable : %s (possibles : %s)"
+                          % (", ".join(unknown), ", ".join(MODIFIABLE)))
+    for k in ("min_mbps", "max_mbps"):
+        v = changes.get(k)
+        if k in changes and (isinstance(v, bool) or not isinstance(v, (int, float))):
+            raise ConfigError("%s doit être un nombre" % k)
+    if "path" in changes and not isinstance(changes["path"], str):
+        raise ConfigError("path doit être un nom de chemin")
+    new = copy.deepcopy(cfg)
+    find_slice(new, sid).update(changes)
+    validate(new)
+    return new
+
+
+def delete_slice(cfg, sid):
+    """Nouvelle configuration sans la slice sid. La slice par défaut
+    (best-effort) ne peut pas être supprimée. Lève KeyError / ConfigError."""
+    sl = find_slice(cfg, sid)
+    if sl is None:
+        raise KeyError(sid)
+    if sl.get("default"):
+        raise ConfigError("la slice par défaut (%s) ne peut pas être supprimée" % sid)
+    new = copy.deepcopy(cfg)
+    new["slices"] = [s for s in new["slices"] if s.get("id") != sid]
+    validate(new)
+    return new
