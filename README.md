@@ -1,71 +1,164 @@
-# MP5 - SDN & 5G Slicing
+# MP5 – Slicing SDN + 5G
 
-Demo de network slicing avec Mininet, Open vSwitch et un controleur Ryu.
+Projet étudiant : montrer qu'un **contrôleur SDN (Ryu)** fait respecter des **slices 5G** (Open5GS + UERANSIM)
+sur un réseau **Mininet saturé**.
 
-## Fichiers
+- **Open5GS** décide **qui** est dans quelle slice (abonnement, S-NSSAI) et choisit l'UPF de chaque slice.
+- **Ryu** décide **comment** le trafic traverse le réseau : il reconnaît la slice d'un flux (par l'IP de son UPF,
+  en-tête extérieur du tunnel GTP-U), lui donne un **chemin** et une **file HTB** avec un débit garanti sur le
+  lien goulot.
 
-| Fichier | Role |
-|---|---|
-| `Dockerfile` | Construit l'image Docker qui contient Ryu (Python 3.9) |
-| `topo.py` | Cree le reseau Mininet (3 hotes, 4 switches, 1 serveur) et lance le test |
-| `qos.sh` | Cree les 3 files d'attente sur le lien s4 -> serveur (appele par `topo.py`) |
-| `slicing.py` | Controleur Ryu : classe les flux, choisit chemin et file, installe les regles |
-| `run_demo.sh` | Lance toute la demo : test avec slicing, test sans, rapport |
-| `rapport.py` | Compare les deux tests, verifie les objectifs, genere `rapport.md` |
+Le suivi détaillé (phases, mesures, analyses, limites) est dans **[AVANCEMENT.md](AVANCEMENT.md)**.
+
+## Résultats clés
+
+Goulot de 10 Mbit/s saturé par 20 Mbit/s de best-effort, 22 terminaux 5G (mesure du 2026-12-04, reproduite
+les 06/12, 07/12 et 14/12) :
+
+| Slice | Demandé | Sans slicing | Avec slicing |
+|---|---|---|---|
+| embb (téléphone, vidéo) | 5,5 Mbit/s | 2,54 Mbit/s – 51,6 % pertes | **5,38 Mbit/s – 0 % pertes** |
+| urllc (robot) | 0,6 Mbit/s | 0,28 Mbit/s – 50,5 % pertes | **0,59 Mbit/s – 0 % pertes** |
+| mmtc (20 capteurs) | 20 × 20 kbit/s | 0,23 Mbit/s – 40,1 % pertes | **0,40 Mbit/s – 0 % pertes** |
+| best-effort | 20 Mbit/s | 6,28 Mbit/s – 67,3 % pertes | 2,02 Mbit/s – 87,9 % pertes |
+
+- **Avec slicing, les 3 slices 5G n'ont aucune perte** ; seul le best-effort absorbe la congestion.
+- **Panne du lien s1-s2** : le robot est rerouté par s3 en **0,2 s** au plus (latence ~11 → ~43 ms), puis revient.
+- **API REST** : le débit d'une slice se change à chaud (vidéo 8 → 4 → 8 Mbit/s) **sans coupure** du flux.
+- **Contrôle d'admission** : une configuration ou une demande dont la somme des minimums dépasse 10 Mbit/s est refusée.
+
+## Réseau (partie 2)
+
+```
+                                    +-- s2 --+     chemin rapide (2 ms par lien)
+ ran 10.0.0.1 ==[goulot 10 Mbit/s]== s1        s4 -- srv 10.0.0.4, upf1 .11, upf2 .12, upf3 .13,
+ (gNB + 22 terminaux)               +-- s3 --+     chemin secondaire (10 ms par lien)   cp .20, hbe .30
+```
+
+| Slice | SST | Reconnue par | Chemin | File | Min garanti |
+|---|---|---|---|---|---|
+| embb (vidéo, 1 téléphone) | 1 | IP upf1, UE 10.45.0.0/16 | s3 | q0 | 6 Mbit/s |
+| urllc (robot) | 2 | IP upf2, UE 10.46.0.0/16 | s2 (rapide) | q1 | 1 Mbit/s |
+| mmtc (20 capteurs) | 3 | IP upf3, UE 10.47.0.0/16 | s3 | q2 | 1 Mbit/s |
+| control (signalisation N2) | – | IP cp | s2 | q3 | 0,5 Mbit/s |
+| best-effort | – | tout le reste (hbe) | s3 | q4 | 1 Mbit/s |
+
+Somme des minimums : 9,5 ≤ 10 Mbit/s. Les files HTB sont sur s1, vers ran (sens descendant).
 
 ## Installation (une seule fois)
 
-    sudo apt update
-    sudo apt install -y mininet openvswitch-switch iperf3 docker.io
-    sudo systemctl enable --now openvswitch-switch
-    sudo usermod -aG docker $USER      # puis se deconnecter / reconnecter
-    cd ~/sdn && docker build -t ryu-sdn .
+```bash
+sudo apt update
+sudo apt install -y mininet openvswitch-switch iperf3 docker.io
+sudo systemctl enable --now openvswitch-switch
+sudo usermod -aG docker $USER          # puis se déconnecter / reconnecter
+cd ~/sdn && docker build -t ryu-sdn .   # Ryu 4.34 dans Docker (Python 3.9)
+```
+Pour la 5G : Open5GS v2.8 (PPA), MongoDB, et UERANSIM compilé dans `~/UERANSIM/build`. Les configurations 5G
+sont générées par `python3 5g/gen_5g_configs.py` (détails dans `5g/PHASE3.md`).
 
-## Lancement automatique (recommande)
+## Lancement (partie 2)
 
-    cd ~/sdn && sudo ./run_demo.sh
+**Une fois après chaque démarrage de la machine** (les services 5G se lancent tout seuls) :
+```bash
+sudo systemctl stop 'open5gs-*' mongod
+```
 
-Le script nettoie, lance Ryu dans Docker, fait le test avec puis sans slicing,
-sauvegarde les journaux dans `logs/` et genere `rapport.md`.
+**1. Nettoyer, toujours AVANT de lancer Ryu** (`sudo mn -c` arrête aussi Ryu) :
+```bash
+sudo mn -c
+sudo ovs-vsctl --all destroy qos -- --all destroy queue
+```
 
-## Lancement manuel (l'ordre est important)
+**2. Terminal 1, le contrôleur** (`SLICING=0` pour la mesure « sans slicing ») :
+```bash
+docker run --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py 2>&1 | tee ~/sdn/ryu.log
+```
 
-0. Nettoyer AVANT de lancer Ryu (`mn -c` arrete aussi Ryu) :
+**3. Terminal 2, le réseau** :
 
-       sudo mn -c
-       sudo ovs-vsctl --all destroy qos -- --all destroy queue
+| Commande | Effet |
+|---|---|
+| `sudo python3 topo.py` | réseau + invite `mininet>` (sans la 5G) |
+| `sudo python3 topo.py 5g` | réseau + 5G (cœur, 3 UPF, gNB, 22 terminaux) + invite `mininet>` |
+| `sudo python3 topo.py mesure5g avec` | 5G + mesure automatique des slices sous congestion (`sans` avec Ryu `SLICING=0`) |
+| `sudo python3 topo.py panne5g` | 5G + coupure du lien s1-s2 pendant 10 s, mesure du reroutage du robot |
+| `sudo python3 topo.py seul` | réseau sans contrôleur (switches classiques) |
 
-1. Terminal 1, le controleur (le laisser tourner) :
+Les résultats des mesures s'ajoutent dans `resultats.txt`.
 
-       docker run -it --rm --network host -e SLICING=1 -v ~/sdn:/app ryu-sdn ryu-manager slicing.py
+**Refus d'admission** : `python3 qos_from_slices.py slices_refus.json --dry-run`, ou Ryu lancé avec
+`-e SLICES_FILE=/app/slices_refus.json` (le contrôleur refuse de démarrer).
 
-2. Terminal 2, le reseau et le test :
+## Tableau de bord et API REST
 
-       cd ~/sdn && sudo python3 topo.py test avec
+Avec Ryu et `topo.py` lancés, ouvrir **http://127.0.0.1:8080/** dans un navigateur. La page, servie par Ryu et
+rafraîchie chaque seconde, montre :
+- le débit et les paquets rejetés de chaque slice sur le goulot ;
+- le tableau des slices (débits garantis, chemin actuel, `SECOURS` pendant une panne), avec des boutons pour les modifier ;
+- l'état des liens et le journal du contrôleur.
 
-3. Comparaison sans slicing : arreter Ryu (Ctrl+C), le relancer avec
-   `-e SLICING=0`, puis `sudo python3 topo.py test sans`.
+Ryu obtient ces chiffres en demandant chaque seconde à s1 les compteurs de ses files (message OpenFlow
+« queue stats »).
 
-Les resultats s'ajoutent dans `resultats.txt`.
+L'API REST (port 8080) permet de gérer les slices à chaud :
 
-## Mode interactif
+```bash
+curl localhost:8080/slices                                                    # liste
+curl -X PUT -d '{"min_mbps": 4, "max_mbps": 4}' localhost:8080/slices/embb    # modifier
+curl -X DELETE localhost:8080/slices/mmtc                                     # supprimer (trafic -> best-effort)
+```
+Chaque demande repasse le contrôle d'admission. Les débits sont changés dans la file HTB existante par **OVSDB**,
+le protocole de configuration d'Open vSwitch (OpenFlow choisit la file d'un paquet, OVSDB règle le débit de la
+file) : le trafic n'est pas coupé. Les changements restent en mémoire, `slices.json` n'est pas modifié.
 
-`sudo python3 topo.py` ouvre l'invite `mininet>`. Commandes utiles :
+## Fichiers
 
-    pingall
-    sh ovs-ofctl -O OpenFlow13 dump-flows s1     # regles installees par Ryu
-    sh ovs-vsctl list queue                      # les 3 files et leurs debits
-    sh ovs-appctl qos/show s4-eth3               # paquets passes par file
-    hvid iperf3 -c 10.0.0.4 -p 5004 -u -b 6M -t 10   (apres : srv iperf3 -s -p 5004 &)
+| Fichier | Rôle |
+|---|---|
+| `slices.json` | Les 5 slices (critère, chemin, file, débits min / max), les hôtes et le goulot |
+| `slice_config.py` | Lecture, validation, contrôle d'admission, classification, choix du chemin (avec secours), modification à chaud |
+| `slicing.py` | Contrôleur Ryu : packet-in, règles OpenFlow, choix de file, proxy ARP, pannes, API REST, statistiques |
+| `ovsdb_queues.py` | Client OVSDB : modifie à chaud les débits des files HTB |
+| `queue_stats.py` | Débit et paquets rejetés de chaque slice à partir des compteurs des files |
+| `dashboard.html` | Page du tableau de bord |
+| `qos_from_slices.py` | Crée les files HTB à partir de `slices.json` (`--dry-run` pour afficher sans créer) |
+| `topo.py` | Topologie Mininet de la partie 2 et ses modes (5g, mesure5g, panne5g) |
+| `lancer_5g.py` | Démarre et vérifie MongoDB, le cœur 5G, les UPF, la gNB et les terminaux ; mesures et test de panne |
+| `5g/` | Configurations Open5GS / UERANSIM générées (`gen_5g_configs.py`), abonnés (`add_subscribers.sh`) |
+| `slices_refus.json` | Exemple de configuration refusée (minimums 11,5 > 10 Mbit/s) |
+| `AVANCEMENT.md` | Suivi du projet : phases, résultats, analyses, limites |
+| `resultats.txt` | Sorties brutes de toutes les mesures |
+| `test_*.py` | 227 tests sans sudo |
+| `topo_v1.py`, `slices_v1.json`, `slicing_v1.py`, `qos.sh`, `run_demo.sh`, `rapport.py`, `rapport.md` | Partie 1 (voir plus bas) |
 
-## Reseau
+## Tests (sans sudo)
 
-    hvid 10.0.0.1 --+                +-- s2 --+
-    hiot 10.0.0.2 --+-- s1 ----------+        +-- s4 -- srv 10.0.0.4
-    hbe  10.0.0.3 --+                +-- s3 --+
+```bash
+for t in test_slices test_step2 test_phase5 test_phase6 test_phase7 test_phase8 test_api test_dashboard; do
+    python3 -B $t.py | tail -1
+done
+```
+227 tests : 12 + 15 + 38 + 13 + 59 + 24 + 39 (API) + 27 (tableau de bord), tous réussis.
+L'option `-B` évite d'écrire dans `__pycache__` (qui appartient à root après un lancement avec sudo).
 
-| Slice | Regle | Chemin | File (lien s4 -> srv, 10 Mbit/s) |
-|---|---|---|---|
-| Video | port 5004 | s1-s2-s4 | q0, 6 Mbit/s garantis |
-| IoT | port 1883 | s1-s3-s4 | q1, 1 Mbit/s garanti |
-| Best-effort | le reste | s1-s3-s4 | q2, 3 Mbit/s maximum |
+## Partie 1 (première version, sans la 5G)
+
+Trois hôtes (vidéo, IoT, best-effort) vers un serveur, slices reconnues par port (5004 vidéo, 1883 IoT), files
+sur le lien vers le serveur. Résultat : sans slicing tout le monde perd ~65 % ; avec slicing, la vidéo obtient
+5,99 Mbit/s et l'IoT 0,50 Mbit/s sans perte.
+
+```bash
+cd ~/sdn && sudo ./run_demo.sh      # test avec puis sans slicing, journaux dans logs/, rapport dans rapport.md
+```
+
+## Limites
+
+- Pas de vraie radio : UERANSIM simule la gNB et les terminaux.
+- Seul le sens descendant (vers ran) est garanti par les files HTB.
+- Isolation « douce » dans le transport : liens partagés, seule la file du goulot réserve du débit.
+- Les garanties HTB s'appliquent sur le fil : le surcoût GTP-U (jusqu'à × 1,9 pour les petits paquets) doit être
+  prévu dans les minimums.
+- Latence du robot sous charge variable (70 à 95 ms, et ~600 ms le 14/12 avec le tableau de bord ouvert) :
+  cause non localisée (voir `AVANCEMENT.md`).
+- API REST sans authentification (prévue pour un usage local) ; changements non sauvegardés dans le fichier.

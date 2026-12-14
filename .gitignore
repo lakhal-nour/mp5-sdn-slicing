@@ -2,3 +2,4 @@ __pycache__/
 logs/
 resultats_*.json
 5g/run/
+ryu.log
