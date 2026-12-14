@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MP5 – Tableau de bord du slicing</title>
+<!--
+  Tableau de bord MP5, servi par Ryu (http://127.0.0.1:8080/).
+  Chaque seconde, la page lit GET /stats (debits par file, liens, slices, journal)
+  et redessine. Les boutons appellent l'API REST : PUT / DELETE /slices/<id>.
+  Aucune bibliotheque externe : marche sans Internet.
+-->
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --s0: #257de0; --s1: #f47230; --s2: #00b894; --s3: #f2a600; --s4: #ee7fac;
+  --s5: #008a17; --s6: #6a4ce2; --s7: #ec4647;
+  --good: #0aac23; --good-text: #006c10; --critical: #dc3c3d; --warning: #fbb315;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --s0: #338ced; --s1: #e76624; --s2: #00a888; --s3: #d28e05; --s4: #e24d8b;
+    --s5: #0aac23; --s6: #9887ef; --s7: #eb6263;
+    --good: #0aac23; --good-text: #53c556; --critical: #dc3c3d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--ink);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 20px 24px;
+}
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0 0 2px; }
+h2 { font-size: 15px; margin: 0; }
+.sub { color: var(--ink-2); margin: 0; }
+.etat { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pastille { border: 1px solid var(--border); background: var(--surface); border-radius: 999px;
+  padding: 3px 10px; color: var(--ink-2); white-space: nowrap; }
+.pastille b { color: var(--ink); }
+.bandeau { margin-top: 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); border-left: 4px solid var(--warning); }
+.bandeau.erreur { border-left-color: var(--critical); }
+.carte { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px 16px; margin-top: 16px; }
+.titre-carte { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  flex-wrap: wrap; margin-bottom: 8px; }
+.legende { display: flex; gap: 14px; flex-wrap: wrap; color: var(--ink-2); }
+.legende span { display: inline-flex; align-items: center; gap: 6px; }
+.trait { display: inline-block; width: 14px; height: 3px; border-radius: 2px; }
+.rond { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.graphe { position: relative; min-height: 300px; }
+.graphe.petit { min-height: 200px; }
+.graphe svg { display: block; }
+.graphe .vide { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-2); }
+svg .grille { stroke: var(--grid); stroke-width: 1; }
+svg .base { stroke: var(--axis); stroke-width: 1; }
+svg .axe { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg .reference { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg .ref-texte { fill: var(--ink-2); font-size: 11px; }
+svg .serie { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg .point { stroke: var(--surface); stroke-width: 2; }
+svg .etiquette { fill: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+svg .curseur { stroke: var(--axis); stroke-width: 1; }
+svg .zone { fill: transparent; cursor: crosshair; }
+.bulle { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bulle div { display: flex; align-items: center; gap: 6px; }
+.bulle .t { color: var(--ink-2); margin-bottom: 4px; }
+.grille-bas { display: grid; grid-template-columns: minmax(0, 2.8fr) minmax(250px, 1fr); gap: 16px; }
+.defile { overflow-x: auto; }
+@media (max-width: 1000px) { .grille-bas { grid-template-columns: 1fr; } }
+.grille-bas .carte { margin-top: 16px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; color: var(--ink-2); font-weight: 500; font-size: 12px; padding: 6px 6px;
+  border-bottom: 1px solid var(--grid); }
+td { padding: 7px 6px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.nom { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.desc { color: var(--ink-2); font-size: 12px; font-weight: 400; max-width: 200px; }
+tr.supprimee td { color: var(--ink-2); }
+input[type=number] { width: 64px; padding: 4px 6px; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; }
+select { padding: 4px; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; }
+button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--axis);
+  background: var(--surface); color: var(--ink); cursor: pointer; }
+button:hover { border-color: var(--ink-2); }
+button.principal { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+button:disabled { opacity: 0.4; cursor: default; }
+.actions { white-space: nowrap; display: flex; gap: 6px; justify-content: flex-end; }
+.admission { color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+.jauge { width: 120px; height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.jauge i { display: block; height: 100%; background: var(--ink-2); border-radius: 4px; }
+.message { margin-top: 10px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+  border-left: 4px solid var(--good); }
+.message.erreur { border-left-color: var(--critical); }
+ul { list-style: none; margin: 8px 0 16px; padding: 0; }
+.liens li { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--grid); }
+.statut { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.statut.ok { color: var(--good-text); }
+.secours { color: var(--critical); font-weight: 600; white-space: nowrap; }
+.statut.panne { color: var(--critical); }
+.journal { max-height: 260px; overflow: auto; margin-bottom: 0; }
+.journal li { padding: 5px 0; border-bottom: 1px solid var(--grid); display: grid;
+  grid-template-columns: 62px 64px 1fr; gap: 6px; align-items: baseline; }
+.journal li.discret { display: block; }
+.journal .h { color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 12px; }
+.badge { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; text-align: center;
+  border: 1px solid currentColor; }
+.badge.api { color: var(--ink-2); }
+.badge.refus, .badge.panne { color: var(--critical); }
+.badge.retour { color: var(--good-text); }
+.discret { color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <div>
+      <h1>Slicing SDN + 5G – tableau de bord</h1>
+      <p class="sub">Débit de chaque slice sur le goulot <b id="goulot">s1-eth1</b> (vers ran, sens descendant),
+        mesuré chaque seconde par Ryu à partir des compteurs des files du switch.</p>
+    </div>
+    <div id="etat" class="etat"></div>
+  </header>
+  <div id="bandeau" class="bandeau" hidden></div>
+
+  <section class="carte">
+    <div class="titre-carte">
+      <h2>Débit par slice (Mbit/s, sur le fil), 2 dernières minutes</h2>
+      <div id="legende" class="legende"></div>
+    </div>
+    <div id="graphe" class="graphe"></div>
+  </section>
+
+  <section class="carte">
+    <div class="titre-carte">
+      <h2>Paquets rejetés par seconde, par slice (file pleine)</h2>
+      <span class="discret">Avec slicing : seul le best-effort devrait en avoir.</span>
+    </div>
+    <div id="graphe-rejets" class="graphe petit"></div>
+  </section>
+
+  <div class="grille-bas">
+    <section class="carte">
+      <div class="titre-carte">
+        <h2>Slices (modifiables à chaud)</h2>
+        <div id="admission" class="admission"></div>
+      </div>
+      <div class="defile"><table>
+        <thead><tr>
+          <th>Slice</th><th>File</th><th>Chemin prévu</th><th>Chemin actuel</th><th class="num">Min</th><th class="num">Max</th>
+          <th class="num">Débit<br>(Mbit/s)</th><th class="num">Rejets<br>(paquets/s)</th><th></th>
+        </tr></thead>
+        <tbody id="slices"></tbody>
+      </table></div>
+      <div id="message" class="message" hidden></div>
+    </section>
+    <section class="carte">
+      <h2>Liens entre switches</h2>
+      <ul id="liens" class="liens"></ul>
+      <h2>Journal du contrôleur</h2>
+      <ul id="journal" class="journal"></ul>
+    </section>
+  </div>
+</div>
+
+<script>
+"use strict";
+const FENETRE = 120;         // secondes affichées sur le graphe (= historique gardé par Ryu)
+const PERIODE = 1000;        // une lecture de /stats par seconde
+let d = null;                // dernière réponse de /stats
+let signature = "";          // pour ne reconstruire le tableau que s'il change
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const nb = (v, dec = 2) => Number(v).toLocaleString("fr-FR", {minimumFractionDigits: dec, maximumFractionDigits: dec});
+const court = v => Number(v).toLocaleString("fr-FR", {maximumFractionDigits: 2});
+const heure = t => new Date(t * 1000).toLocaleTimeString("fr-FR");
+const couleur = i => `var(--s${i % 8})`;   // couleur fixe par file : q0 = 1re couleur, etc.
+
+function nomFile(q) {
+  if (!d.slicing && q.queue === 0) return "tout le trafic";
+  return q.name;
+}
+function sliceDeFile(q) { return d.slices.find(s => s.queue === q.queue); }
+function dernierPoint() { return d.history.length ? d.history[d.history.length - 1] : null; }
+
+async function rafraichir() {
+  try {
+    const r = await fetch("/stats", {cache: "no-store"});
+    d = await r.json();
+  } catch (e) {
+    bandeau("Ryu ne répond pas : le contrôleur est-il lancé ? (nouvel essai chaque seconde)", true);
+    return;
+  }
+  bandeau(d.slicing ? "" : "Slicing désactivé (SLICING=0) : tout le trafic passe par la même file q0, "
+    + "sans garantie ni chemin par slice. C'est la situation « sans » de la comparaison.");
+  dessinerEtat(); dessinerLegende(); dessinerGraphes(); dessinerSlices(); dessinerLiens(); dessinerJournal();
+}
+
+function bandeau(texte, erreur = false) {
+  const b = $("bandeau");
+  b.hidden = !texte; b.textContent = texte; b.classList.toggle("erreur", erreur);
+}
+
+function dessinerEtat() {
+  const p = dernierPoint();
+  const age = p ? Math.max(0, d.t - p.t) : null;
+  $("goulot").textContent = d.bottleneck;
+  $("etat").innerHTML =
+    `<span class="pastille">Slicing <b>${d.slicing ? "actif" : "désactivé"}</b></span>` +
+    `<span class="pastille">Switches connectés <b>${d.switches.length}/4</b></span>` +
+    `<span class="pastille">Dernière mesure <b>${age === null ? "aucune" : (age < 3 ? "à l'instant" : "il y a " + Math.round(age) + " s")}</b></span>`;
+}
+
+function dessinerLegende() {
+  $("legende").innerHTML = d.queues.map((q, i) =>
+    `<span><i class="trait" style="background:${couleur(i)}"></i>${esc(nomFile(q))}</span>`).join("") +
+    `<span><svg width="18" height="4"><line x1="0" y1="2" x2="18" y2="2" class="reference"/></svg>goulot</span>`;
+}
+
+// ------------------------------------------------------------------ graphes
+// Deux graphes, même code : le débit (champ "mbps") et les paquets rejetés (champ "drops").
+const GRAPHES = [
+  {boite: "graphe", champ: "mbps", hauteur: 300, unite: "Mbit/s", dec: 2, goulot: true,
+   aria: "Débit de chaque slice sur le goulot, 2 dernières minutes"},
+  {boite: "graphe-rejets", champ: "drops", hauteur: 200, unite: "rejets/s", dec: 0, goulot: false,
+   aria: "Paquets rejetés par seconde dans chaque file du goulot, 2 dernières minutes"},
+];
+const survol = {};           // position de la souris sur chaque graphe (ou absente)
+
+function dessinerGraphes() { if (d) GRAPHES.forEach(dessinerGraphe); }
+
+// pas « rond » pour l'axe vertical : 1, 2 ou 5 × 10^n, environ 5 graduations
+function pasRond(max) {
+  const brut = max / 5, p = Math.pow(10, Math.floor(Math.log10(brut)));
+  return [1, 2, 5, 10].map(k => k * p).find(v => v >= brut);
+}
+
+function dessinerGraphe(g) {
+  const boite = $(g.boite);
+  const W = boite.clientWidth, H = g.hauteur;
+  const m = {g: 48, d: 190, h: 14, b: 28};
+  const pw = W - m.g - m.d, ph = H - m.h - m.b;
+  const cap = d.capacity_mbps;
+  const pts = d.history.filter(p => d.t - p.t <= FENETRE + 1);
+  let maxi = g.goulot ? cap : 0;
+  pts.forEach(p => Object.values(p[g.champ]).forEach(v => { maxi = Math.max(maxi, v); }));
+  const pas = maxi > 0 ? pasRond(maxi) : 1;
+  const ymax = Math.max(pas, Math.ceil(maxi / pas) * pas);
+  const x = t => m.g + pw * (1 - (d.t - t) / FENETRE);
+  const y = v => m.h + ph * (1 - v / ymax);
+  const id = g.boite;
+
+  let s = `<svg width="${W}" height="${H}" role="img" aria-label="${g.aria}">`;
+  s += `<defs><clipPath id="clip-${id}"><rect x="${m.g}" y="0" width="${pw}" height="${H}"/></clipPath></defs>`;
+  for (let v = 0; v <= ymax + 1e-9; v += pas) {
+    s += `<line class="${v === 0 ? "base" : "grille"}" x1="${m.g}" x2="${m.g + pw}" y1="${y(v)}" y2="${y(v)}"/>`;
+    s += `<text class="axe" x="${m.g - 8}" y="${y(v) + 4}" text-anchor="end">${Math.round(v).toLocaleString("fr-FR")}</text>`;
+  }
+  for (const a of [120, 90, 60, 30, 0]) {
+    s += `<text class="axe" x="${x(d.t - a)}" y="${H - 8}" text-anchor="${a === 120 ? "start" : a === 0 ? "end" : "middle"}">${a ? "−" + a + " s" : "maintenant"}</text>`;
+  }
+  if (g.goulot) {   // ligne de référence : capacité du goulot
+    s += `<line class="reference" x1="${m.g}" x2="${m.g + pw}" y1="${y(cap)}" y2="${y(cap)}"/>`;
+    s += `<text class="ref-texte" x="${m.g + 4}" y="${y(cap) - 6}">goulot ${court(cap)} Mbit/s</text>`;
+  }
+
+  const etiquettes = [];
+  s += `<g clip-path="url(#clip-${id})">`;
+  d.queues.forEach((q, i) => {
+    let chemin = "", tPrec = null, dernier = null;
+    pts.forEach(p => {
+      const v = p[g.champ][q.queue];
+      if (v === undefined) { tPrec = null; return; }
+      chemin += `${tPrec === null || p.t - tPrec > 2.5 ? "M" : "L"}${x(p.t).toFixed(1)},${y(v).toFixed(1)}`;
+      tPrec = p.t; dernier = {t: p.t, v};
+    });
+    if (!chemin) return;
+    s += `<path class="serie" d="${chemin}" style="stroke:${couleur(i)}"/>`;
+    s += `<circle class="point" cx="${x(dernier.t)}" cy="${y(dernier.v)}" r="4" style="fill:${couleur(i)}"/>`;
+    etiquettes.push({y: y(dernier.v), i, texte: `${nomFile(q)} ${nb(dernier.v, g.dec)}`});
+  });
+  s += `</g>`;
+  // étiquettes à droite : écartées d'au moins 16 px pour ne pas se chevaucher,
+  // sans sortir du cadre (on descend celles qui se touchent, puis on remonte depuis le bas)
+  etiquettes.sort((a, b) => a.y - b.y);
+  for (let k = 1; k < etiquettes.length; k++)
+    etiquettes[k].y = Math.max(etiquettes[k].y, etiquettes[k - 1].y + 16);
+  for (let k = etiquettes.length - 1; k >= 0; k--) {
+    const plafond = k === etiquettes.length - 1 ? m.h + ph : etiquettes[k + 1].y - 16;
+    etiquettes[k].y = Math.max(m.h, Math.min(etiquettes[k].y, plafond));
+  }
+  etiquettes.forEach(e => {
+    s += `<circle cx="${m.g + pw + 14}" cy="${e.y}" r="4" style="fill:${couleur(e.i)}"/>`;
+    s += `<text class="etiquette" x="${m.g + pw + 24}" y="${e.y + 4}">${esc(e.texte)}</text>`;
+  });
+  s += `<line class="curseur" x1="0" x2="0" y1="${m.h}" y2="${m.h + ph}" visibility="hidden"/>`;
+  s += `<rect class="zone" x="${m.g}" y="${m.h}" width="${pw}" height="${ph}"/>`;
+  s += `</svg><div class="bulle" hidden></div>`;
+  if (pts.length < 2)
+    s += `<div class="vide">En attente des mesures… (Mininet lancé ? s1 connecté à Ryu ?)</div>`;
+  boite.innerHTML = s;
+
+  // survol : ligne verticale + bulle avec la valeur de chaque slice à cet instant
+  const zone = boite.querySelector(".zone"), cur = boite.querySelector(".curseur"), bulle = boite.querySelector(".bulle");
+  const montrer = () => {
+    if (survol[id] === undefined || !pts.length) return;
+    const t = d.t - FENETRE * (1 - (survol[id] - m.g) / pw);
+    let p = pts[0];
+    pts.forEach(q => { if (Math.abs(q.t - t) < Math.abs(p.t - t)) p = q; });
+    cur.setAttribute("x1", x(p.t)); cur.setAttribute("x2", x(p.t)); cur.setAttribute("visibility", "visible");
+    bulle.innerHTML = `<div class="t">−${Math.round(d.t - p.t)} s (${heure(p.t)})</div>` +
+      d.queues.map((q, i) => p[g.champ][q.queue] === undefined ? "" :
+        `<div><i class="rond" style="background:${couleur(i)}"></i>${esc(nomFile(q))} : <b>${nb(p[g.champ][q.queue], g.dec)}</b> ${g.unite}</div>`).join("");
+    bulle.hidden = false;
+    const bx = x(p.t) + 14;
+    bulle.style.left = (bx + bulle.offsetWidth > W ? x(p.t) - bulle.offsetWidth - 14 : bx) + "px";
+    bulle.style.top = (m.h + 4) + "px";
+  };
+  zone.addEventListener("mousemove", e => {
+    survol[id] = e.clientX - boite.querySelector("svg").getBoundingClientRect().left; montrer();
+  });
+  zone.addEventListener("mouseleave", () => {
+    delete survol[id]; bulle.hidden = true; cur.setAttribute("visibility", "hidden");
+  });
+  montrer();
+}
+
+// ------------------------------------------------------------------ slices
+function dessinerSlices() {
+  const total = d.total_min_mbps, cap = d.capacity_mbps;
+  $("admission").innerHTML = `Somme des minimums <b>${court(total)} / ${court(cap)}</b> Mbit/s` +
+    `<span class="jauge" title="contrôle d'admission"><i style="width:${Math.min(100, 100 * total / cap)}%"></i></span>`;
+
+  const sig = JSON.stringify([d.slicing, d.slices, d.queues, d.paths]);
+  if (sig !== signature) {           // reconstruire seulement si les slices ont changé (garde la saisie)
+    signature = sig;
+    const options = sel => Object.entries(d.paths).map(([nom, sw]) =>
+      `<option value="${esc(nom)}"${nom === sel ? " selected" : ""} title="${esc(sw)}">${esc(nom)}</option>`).join("");
+    $("slices").innerHTML = d.queues.map((q, i) => {
+      const sl = sliceDeFile(q);
+      const pastille = `<i class="rond" style="background:${couleur(i)}"></i>`;
+      if (!sl) return `<tr class="supprimee"><td><div class="nom">${pastille}${esc(q.name)}</div>` +
+        `<div class="desc">supprimée : son trafic passe en best-effort</div></td><td>q${q.queue}</td>` +
+        `<td colspan="4"></td><td class="num" id="deb-${q.queue}"></td><td class="num" id="rej-${q.queue}"></td><td></td></tr>`;
+      const off = d.slicing ? "" : " disabled";
+      return `<tr data-id="${esc(sl.id)}">
+        <td><div class="nom">${pastille}${esc(sl.id)}</div><div class="desc">${esc(sl.description || "")}</div></td>
+        <td>q${q.queue}</td>
+        <td><select data-champ="path"${off}>${options(sl.path)}</select></td>
+        <td id="chemin-${esc(sl.id)}"></td>
+        <td class="num"><input type="number" data-champ="min_mbps" min="0" step="0.5" value="${sl.min_mbps}"${off}></td>
+        <td class="num"><input type="number" data-champ="max_mbps" min="0" step="0.5" value="${sl.max_mbps}"${off}></td>
+        <td class="num" id="deb-${q.queue}"></td>
+        <td class="num" id="rej-${q.queue}"></td>
+        <td><div class="actions"><button class="principal" data-action="appliquer"${off}>Appliquer</button>` +
+        (sl.default ? "" : `<button data-action="supprimer"${off}>Supprimer</button>`) + `</div></td></tr>`;
+    }).join("");
+  }
+  // chemin réellement utilisé (dernier flux de la slice installé par Ryu)
+  d.slices.forEach(sl => {
+    const cell = document.getElementById("chemin-" + sl.id);
+    if (!cell) return;
+    const c = d.slice_paths[sl.id];
+    cell.innerHTML = !c ? `<span class="discret">pas de trafic</span>` : c.backup
+      ? `<span class="secours">⚠ ${esc(c.path)} (SECOURS)</span>` : esc(c.path);
+  });
+  const p = dernierPoint();
+  d.queues.forEach(q => {
+    const deb = $("deb-" + q.queue), rej = $("rej-" + q.queue);
+    if (!deb) return;
+    const v = p ? p.mbps[q.queue] : undefined;
+    deb.textContent = v === undefined ? "–" : nb(v);
+    rej.textContent = !p || p.drops[q.queue] === undefined ? "–" : Math.round(p.drops[q.queue]).toLocaleString("fr-FR");
+  });
+}
+
+$("slices").addEventListener("click", async e => {
+  const bouton = e.target.closest("button");
+  if (!bouton) return;
+  const ligne = bouton.closest("tr"), id = ligne.dataset.id;
+  const sl = d.slices.find(s => s.id === id);
+  let r;
+  if (bouton.dataset.action === "supprimer") {
+    if (!confirm(`Supprimer la slice ${id} ? Son trafic passera en best-effort.`)) return;
+    r = await fetch("/slices/" + encodeURIComponent(id), {method: "DELETE"});
+  } else {
+    const changements = {};
+    ligne.querySelectorAll("[data-champ]").forEach(el => {
+      const champ = el.dataset.champ;
+      const val = champ === "path" ? el.value : Number(el.value);
+      if (val !== sl[champ]) changements[champ] = val;
+    });
+    if (!Object.keys(changements).length) { message(`${id} : rien n'a changé.`, false); return; }
+    r = await fetch("/slices/" + encodeURIComponent(id), {method: "PUT", body: JSON.stringify(changements)});
+  }
+  const rep = await r.json().catch(() => ({}));
+  if (r.ok) message(bouton.dataset.action === "supprimer" ? `${id} supprimée.` :
+    `${id} modifiée : min ${court(rep.min_mbps)}, max ${court(rep.max_mbps)} Mbit/s, chemin ${rep.path}.`, false);
+  else message(`Refusé (HTTP ${r.status}) : ${rep.error || "erreur inconnue"}`, true);
+  signature = "";                    // forcer la reconstruction avec les nouvelles valeurs
+  rafraichir();
+});
+
+function message(texte, erreur) {
+  const m = $("message");
+  m.hidden = false; m.textContent = texte; m.classList.toggle("erreur", erreur);
+}
+
+// ------------------------------------------------------------------ liens, journal
+function dessinerLiens() {
+  $("liens").innerHTML = d.links.map(l => `<li><span>${esc(l.name)}</span>` +
+    (l.up ? `<span class="statut ok">✔ OK</span>` : `<span class="statut panne">✖ EN PANNE</span>`) + `</li>`).join("");
+}
+
+function dessinerJournal() {
+  const noms = {api: "API", refus: "REFUS", panne: "PANNE", retour: "RETOUR"};
+  $("journal").innerHTML = d.events.length ? d.events.slice().reverse().map(ev =>
+    `<li><span class="h">${heure(ev.t)}</span><span class="badge ${esc(ev.kind)}">${noms[ev.kind] || esc(ev.kind)}</span>` +
+    `<span>${esc(ev.text)}</span></li>`).join("") : `<li class="discret">Aucun événement pour l'instant.</li>`;
+}
+
+window.addEventListener("resize", dessinerGraphes);
+rafraichir();
+setInterval(rafraichir, PERIODE);
+</script>
+</body>
+</html>

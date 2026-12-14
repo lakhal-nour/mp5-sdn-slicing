@@ -17,9 +17,10 @@ Mis à jour à chaque phase. Détails techniques : `CLAUDE.md` (contexte), `5g/P
 | 7 | 5G dans Mininet ; mesures 5G seule vs 5G + Ryu | ✅ mesure n°2 (2 points ouverts) | 2026-12-04 |
 | 8 | Bonus : panne de s2, refus d'admission | ✅ | 2026-12-04 |
 | 9 | Bonus : API REST pour modifier / supprimer une slice à chaud | ✅ vérifié dans Mininet (sans coupure) | 2026-12-14 |
+| 10 | Bonus : tableau de bord web en direct (débit, rejets, chemin actuel, liens, journal, boutons) | ✅ vérifié dans Mininet (panne s1-s2 avec la 5G) | 2026-12-14 |
 
-**Prochaine étape :** préparer le scénario de démo (26 décembre) « vidéo 6 → 4 → 6 » avec l'API. Le compte rendu
-est rédigé.
+**Prochaine étape :** préparer et répéter la démo du 26 décembre (captures avec / sans slicing sur le tableau de bord).
+Le compte rendu est rédigé. Étiquette git `demo-ok` = version qui marchait avant le tableau de bord.
 
 ## Topologie (partie 2)
 
@@ -434,6 +435,97 @@ best-effort ✅.
   mis en attente avant la première perte. Estimation (non mesurée) : plusieurs secondes de retard ajouté. Pour une
   vraie vidéo ce retard serait gênant ; réduire la longueur de la file serait une amélioration.
 
+### Phase 10 – Bonus : tableau de bord en direct (2026-12-14)
+**But** : rendre la démo visible. Au lieu de lire des lignes iperf3, on voit en direct comment les slices se
+partagent le goulot, et on pilote les slices depuis la même page.
+
+**Ouvrir** : Ryu + `sudo python3 topo.py` lancés, puis dans Firefox **http://127.0.0.1:8080/**
+
+**Ce que montre la page**
+- Une **courbe par slice** (débit sur le goulot s1-eth1, 2 dernières minutes, rafraîchie chaque seconde), avec la
+  ligne du goulot à 10 Mbit/s ; au survol, la valeur de chaque slice à cet instant.
+- Une **2e courbe : paquets rejetés par seconde** dans chaque file (file pleine). C'est l'image du résultat
+  principal : avec slicing, seul le best-effort a des rejets ; sans slicing, tout le trafic en a.
+- Le **tableau des slices** : file, chemin prévu, **chemin actuel** (ex. `⚠ s1-s2-s4 (SECOURS)` en rouge pendant
+  une panne), min, max, débit actuel, paquets rejetés par seconde, boutons
+  « Appliquer » (PUT de l'API) et « Supprimer » (DELETE) ; la somme des minimums (contrôle d'admission).
+- L'**état des 4 liens** entre switches (✔ OK / ✖ EN PANNE) : le test de panne de la phase 8 devient visible.
+- Le **journal du contrôleur** : changements par l'API, refus d'admission, pannes et retours de lien.
+- Un bandeau si le slicing est désactivé (SLICING=0 : tout le trafic dans q0) ou si Ryu ne répond plus.
+
+**Comment ça marche (à expliquer)**
+```
+            chaque seconde                         chaque seconde
+ page web  ── GET /stats ──►  Ryu  ── OpenFlow « queue stats » ──►  s1
+ (Firefox) ◄── JSON ────────       ◄── compteurs de chaque file ───  (port goulot s1-eth1)
+     │                              │
+     └── boutons : PUT / DELETE ──► API REST (phase 9) ── OVSDB ──► files HTB
+```
+0. **Chemin actuel** : quand Ryu installe les règles d'un nouveau flux, il note le chemin choisi pour sa slice
+   (normal ou secours). Après une panne ou un retour de lien, il l'oublie ; il est recalculé au paquet suivant.
+1. **Mesurer** : chaque file du switch a des compteurs qui ne font qu'augmenter (octets envoyés `tx_bytes`,
+   paquets rejetés `tx_errors`). Ryu les demande à s1 chaque seconde avec le message OpenFlow standard
+   « queue stats ». Une file = une slice, donc on a directement le débit de chaque slice :
+   `débit = (octets maintenant − octets il y a 1 s) × 8 / 1 s` (`queue_stats.py`).
+2. **Garder** : Ryu garde les 120 derniers points (2 minutes) et les 30 derniers événements.
+3. **Afficher** : la page (`dashboard.html`, HTML + JavaScript, sans bibliothèque ni Internet) lit `GET /stats`
+   chaque seconde et redessine la courbe (SVG).
+4. **Agir** : les boutons appellent l'API de la phase 9 ; le résultat (accepté ou refusé) s'affiche en dessous et
+   dans le journal.
+
+C'est le principe du SDN : le contrôleur a une **vue globale** du réseau (il interroge les switches) et peut
+**agir** dessus ; le tableau de bord rend les deux visibles au même endroit.
+
+**Choix : page faite maison plutôt que Prometheus + Grafana.** Grafana sert à regarder, pas à agir (pas de boutons
+vers l'API) ; il faudrait 2 conteneurs de plus et un « exporteur » pour donner les chiffres de Ryu à Prometheus.
+Ici, Ryu sert lui-même la page : rien à installer, moins de risques le jour de la démo. Prometheus / Grafana
+restent une piste pour un vrai réseau (historique long, alertes).
+
+**Les débits sont mesurés « sur le fil »** (en-têtes compris, comme les garanties HTB) : un peu plus que ce
+qu'affiche iperf3 (ex. 8 Mbit/s iperf3 ≈ 8,2 Mbit/s sur le fil ; plus pour les petits paquets GTP-U).
+
+**Fichiers**
+- `queue_stats.py` (nouveau) : compteurs cumulés → débits (Mbit/s) et rejets (paquets/s).
+- `slicing.py` : demande des stats chaque seconde (`poll_stats`), réception (`on_queue_stats`), journal
+  (`event`), routes `GET /` (la page) et `GET /stats`.
+- `dashboard.html` (nouveau) : la page.
+- `test_dashboard.py` : 27 tests ; 227 tests au total ✅.
+
+**Vérifié sans Mininet** : vrai Ryu dans Docker + **faux switch s1** (petit programme qui parle OpenFlow 1.3 :
+renvoie des compteurs de files, envoie les paquets d'un flux vidéo et d'un flux robot, simule une panne) + base
+OVSDB de test ; page capturée avec Firefox. Scénario embb 8 → 4 → 8, refus d'admission, panne simulée de s1-s3
+(embb affiché `⚠ s1-s2-s4 (SECOURS)`, lien en rouge, PANNE puis RETOUR dans le journal), mode SLICING=0 (bandeau,
+« tout le trafic », boutons désactivés) ✅.
+- Bug trouvé pendant ce test : Ryu utilise déjà en interne un attribut `events` (sa file de messages) ; le journal
+  s'appelait aussi `events` et bloquait le contrôleur. Renommé `journal` (+ un test pour l'éviter).
+
+**Panne et tableau de bord** : la courbe montre le débit dans la file du goulot, quel que soit le chemin dans le
+losange ; c'est la colonne « Chemin actuel » qui montre le reroutage. Sans la 5G, couper **s1-s3** (chemin de
+embb et du best-effort) : la vidéo passe en SECOURS par s2 et sa courbe continue. Couper s1-s2 ne touche que
+urllc et control, sans trafic hors 5G (à voir avec `topo.py panne5g`).
+
+**Test réel dans Mininet (2026-12-14)** ✅ : `topo.py 5g` (5G active, Ryu SLICING=1), robot simulé par
+`srv ping -i 0.2 10.46.0.2`, puis `link s1 s2 down` / `up` à la main en regardant la page : reroutage du robot
+visible sur le tableau de bord (capture d'écran faite pendant la panne). Les valeurs chiffrées de ce test (pings,
+latence) n'ont pas été relevées ; celles du test automatique `panne5g` sont dans la phase 8.
+
+**Comment montrer le reroutage en démo** (mode manuel, plus parlant que `panne5g` qui dure 10 s) :
+```
+sudo python3 topo.py 5g                      # Ryu SLICING=1, page http://127.0.0.1:8080/ ouverte
+mininet> srv ping -i 0.2 10.46.0.2 > /tmp/robot.txt &
+mininet> link s1 s2 down                     # page : s1-s2 EN PANNE, urllc et control « ⚠ s1-s3-s4 (SECOURS) »
+mininet> link s1 s2 up                       # page : retour s1-s2-s4, RETOUR dans le journal
+```
+En parallèle : `tail -f /tmp/robot.txt` (latence ~11 → ~43 ms) et
+`tail -f ~/sdn/ryu.log | grep --line-buffered -E "PANNE|RETABLI|SECOURS|10.46"`.
+
+Étapes du reroutage (à expliquer) : 1) s1 et s2 envoient un message OpenFlow PortStatus (port tombé) ;
+2) Ryu note le lien en panne et efface les règles des flux (cookie) dans les 4 switches ; 3) le paquet suivant du
+robot remonte au contrôleur (packet-in) ; 4) Ryu prend le premier chemin de la slice qui évite le lien en panne
+(s2 puis s3 → s3) et installe les règles ; 5) au retour du lien, même chose dans l'autre sens.
+
+**Reste possible** : captures du tableau de bord pendant `mesure5g avec` et `mesure5g sans` pour la démo.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
@@ -448,10 +540,12 @@ sudo python3 topo.py          # ou : sudo python3 topo.py seul (sans Ryu)
 Partie 2 avec la 5G (à chaque séance, avant le reste) : `sudo systemctl stop 'open5gs-*' mongod`, puis
 nettoyage → Ryu (`-e SLICING=1` ou `0`) → `sudo python3 topo.py 5g` ou `sudo python3 topo.py mesure5g avec|sans`.
 
-Tests (sans sudo) : `python3 -B test_slices.py && python3 -B test_step2.py && python3 -B test_phase5.py && python3 -B test_phase6.py && python3 -B test_phase7.py && python3 -B test_phase8.py && python3 -B test_api.py`
+Tests (sans sudo) : `python3 -B test_slices.py && python3 -B test_step2.py && python3 -B test_phase5.py && python3 -B test_phase6.py && python3 -B test_phase7.py && python3 -B test_phase8.py && python3 -B test_api.py && python3 -B test_dashboard.py`
 
 API REST (Ryu + `sudo python3 topo.py` lancés) : `curl localhost:8080/slices` ;
 `curl -X PUT -d '{"min_mbps": 4, "max_mbps": 4}' localhost:8080/slices/embb` ; `curl -X DELETE localhost:8080/slices/mmtc`
+
+Tableau de bord (mêmes conditions) : ouvrir http://127.0.0.1:8080/ dans Firefox.
 
 Bonus : `sudo python3 topo.py panne5g` (Ryu SLICING=1) ; refus : `python3 qos_from_slices.py slices_refus.json --dry-run`
 

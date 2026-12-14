@@ -29,15 +29,23 @@ refusee, rien ne change. Les debits sont changes dans la file HTB existante
 (OVSDB, ovsdb_queues.py) : le flux n'est pas coupe. Un changement de chemin
 efface les regles des flux, qui sont reinstallees au paquet suivant.
 Les changements ne sont pas ecrits dans le fichier de slices.
+
+Tableau de bord : http://127.0.0.1:8080/ (dashboard.html). Chaque seconde, Ryu demande a s1
+les compteurs des files du goulot (OpenFlow "queue stats") et en tire le debit de chaque
+slice (queue_stats.py). GET /stats renvoie ces debits (2 dernieres minutes), l'etat des
+liens, les slices et le journal des evenements (API, refus, pannes).
 """
+import collections
 import json
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)    # pour que "import slice_config" marche sous ryu-manager
 
 import ovsdb_queues
+import queue_stats
 import slice_config
 from qos_from_slices import bits, port_name
 from ryu import cfg as ryu_cfg
@@ -45,6 +53,7 @@ from ryu.app.wsgi import ControllerBase, Response, WSGIApplication, route
 from ryu.base import app_manager
 from ryu.controller import ofp_event
 from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
+from ryu.lib import hub
 from ryu.lib.packet import arp, ether_types, ethernet, ipv4, packet, tcp, udp
 from ryu.ofproto import ofproto_v1_3
 
@@ -71,6 +80,9 @@ PORT_LINK = slice_config.port_links(LINKS)   # (switch, port) -> lien
 DEFAULT_VIA = 2       # chemin unique utilise quand le slicing est desactive
 IDLE_TIMEOUT = 30     # une regle inutilisee pendant 30 s est supprimee
 COOKIE = 0x5d1c       # marque les regles des flux (pour les effacer apres une panne)
+STATS_PERIOD = 1.0    # tableau de bord : compteurs des files demandes chaque seconde
+HISTORY = 120         # points gardes (2 minutes)
+DASHBOARD = os.path.join(HERE, "dashboard.html")
 
 
 class SlicingController(app_manager.RyuApp):
@@ -82,6 +94,7 @@ class SlicingController(app_manager.RyuApp):
         self.datapaths = {}    # numero de switch -> connexion OpenFlow
         self.known_flows = set()
         self.down_links = set()  # liens en panne : frozenset({switch, switch})
+        self.slice_paths = {}    # tableau de bord : slice -> dernier chemin installe dans le losange
         # Lecture et validation des slices (controle d'admission compris) :
         # si le fichier est refuse, le controleur ne demarre pas.
         try:
@@ -94,7 +107,13 @@ class SlicingController(app_manager.RyuApp):
         self.hosts = slice_config.hosts_by_ip(self.cfg)
         self.ue_routes = slice_config.ue_routes(self.cfg)   # gardees meme si une slice est supprimee
         self.ovsdb = ovsdb_queues.Ovsdb(OVSDB_ADDR)
+        # Tableau de bord : noms des files au demarrage (une slice supprimee garde sa file)
+        self.queue_names = {s["queue"]: s["id"] for s in self.cfg["slices"]}
+        self.rates = queue_stats.QueueRates()
+        self.history = collections.deque(maxlen=HISTORY)
+        self.journal = collections.deque(maxlen=30)   # (pas "events" : nom deja utilise par Ryu)
         kwargs["wsgi"].register(SliceApi, {"ctrl": self})
+        hub.spawn(self.poll_stats)
         self.qos_sw, self.qos_port = slice_config.bottleneck(self.cfg)
         self.logger.info("=== Controleur MP5 demarre, slicing %s ===",
                          "ACTIVE" if SLICING else "DESACTIVE")
@@ -142,9 +161,11 @@ class SlicingController(app_manager.RyuApp):
         if down:
             self.down_links.add(link)
             self.logger.warning("!!! Lien s%d-s%d EN PANNE : les flux qui l'utilisent sont reroutes", a, b)
+            self.event("panne", "Lien s%d-s%d en panne : flux reroutes" % (a, b))
         else:
             self.down_links.discard(link)
             self.logger.warning("*** Lien s%d-s%d RETABLI : retour aux chemins normaux", a, b)
+            self.event("retour", "Lien s%d-s%d retabli : retour aux chemins normaux" % (a, b))
         self.flush_flows()
 
     def flush_flows(self):
@@ -157,6 +178,7 @@ class SlicingController(app_manager.RyuApp):
                 cookie=COOKIE, cookie_mask=0xffffffffffffffff,
                 out_port=ofp.OFPP_ANY, out_group=ofp.OFPG_ANY, match=parser.OFPMatch()))
         self.known_flows.clear()     # pour journaliser les nouveaux chemins
+        self.slice_paths.clear()     # les chemins seront recalcules au paquet suivant
 
     # ------------------------------------------------------------------
     # 2. Un paquet inconnu arrive (packet-in)
@@ -248,6 +270,10 @@ class SlicingController(app_manager.RyuApp):
         path, repli = self.compute_path(src["sw"], dst["sw"], sl)
         if path is None:
             return          # pas de chemin : le paquet est perdu
+        if len(path) > 1:   # flux qui traverse le losange (pas un flux local a s4)
+            ordre = path if path[0] < path[-1] else path[::-1]     # toujours ecrit depuis s1
+            self.slice_paths[slice_name] = {"path": "-".join("s%d" % n for n in ordre),
+                                            "backup": repli, "t": round(time.time(), 3)}
 
         # Champs qui identifient le flux (le "5-tuple")
         fields = dict(eth_type=ether_types.ETH_TYPE_IP,
@@ -322,6 +348,9 @@ class SlicingController(app_manager.RyuApp):
             return 404, {"error": "slice inconnue : %s" % sid}
         except slice_config.ConfigError as e:
             self.logger.warning("API : modification de %s REFUSEE : %s", sid, e)
+            demande = ", ".join("%s %s" % (k.replace("_mbps", ""), v) for k, v in changes.items()) \
+                if isinstance(changes, dict) else str(changes)
+            self.event("refus", "%s (%s) refusee : %s" % (sid, demande, e))
             return 400, {"error": "refuse : %s" % e}
         new = slice_config.find_slice(new_cfg, sid)
         # 1. Debits : modifier la file HTB existante (pas de coupure)
@@ -331,6 +360,7 @@ class SlicingController(app_manager.RyuApp):
                                            bits(new["min_mbps"]), bits(new["max_mbps"]))
             except ovsdb_queues.OvsdbError as e:
                 self.logger.error("API : file q%d non modifiee : %s", new["queue"], e)
+                self.event("refus", "%s : file q%d non modifiee (%s)" % (sid, new["queue"], e))
                 return 503, {"error": "file non modifiee : %s" % e}
         self.cfg = new_cfg
         self.logger.warning("API : slice %s modifiee : min %s -> %s, max %s -> %s Mbit/s, "
@@ -338,6 +368,9 @@ class SlicingController(app_manager.RyuApp):
                             sid, old["min_mbps"], new["min_mbps"], old["max_mbps"],
                             new["max_mbps"], old["path"], new["path"],
                             slice_config.total_min(new_cfg), new_cfg["link_capacity_mbps"])
+        self.event("api", "%s : min %s -> %s, max %s -> %s Mbit/s%s" % (
+            sid, old["min_mbps"], new["min_mbps"], old["max_mbps"], new["max_mbps"],
+            ", chemin %s -> %s" % (old["path"], new["path"]) if new["path"] != old["path"] else ""))
         # 2. Chemin : effacer les regles, les flux sont reclasses au paquet suivant
         if new["path"] != old["path"]:
             self.flush_flows()
@@ -351,12 +384,56 @@ class SlicingController(app_manager.RyuApp):
         except KeyError:
             return 404, {"error": "slice inconnue : %s" % sid}
         except slice_config.ConfigError as e:
+            self.event("refus", "suppression de %s refusee : %s" % (sid, e))
             return 400, {"error": "refuse : %s" % e}
         self.cfg = new_cfg
+        self.event("api", "%s supprimee : son trafic passe en %s"
+                   % (sid, slice_config.default_slice(new_cfg)["id"]))
         self.logger.warning("API : slice %s SUPPRIMEE, son trafic passe en %s",
                             sid, slice_config.default_slice(new_cfg)["id"])
         self.flush_flows()      # les flux de la slice sont reclasses (best-effort)
         return 200, {"deleted": sid}
+
+    # ------------------------------------------------------------------
+    # Tableau de bord : statistiques des files, journal d'evenements
+    # ------------------------------------------------------------------
+    def event(self, kind, text):
+        """kind : api, refus, panne, retour (couleur dans le tableau de bord)."""
+        self.journal.append({"t": round(time.time(), 3), "kind": kind, "text": text})
+
+    def poll_stats(self):
+        """Chaque seconde : demander a s1 les compteurs des files du port goulot."""
+        while True:
+            dp = self.datapaths.get(self.qos_sw)
+            if dp is not None:
+                ofp, parser = dp.ofproto, dp.ofproto_parser
+                dp.send_msg(parser.OFPQueueStatsRequest(dp, 0, self.qos_port, ofp.OFPQ_ALL))
+            hub.sleep(STATS_PERIOD)
+
+    @set_ev_cls(ofp_event.EventOFPQueueStatsReply, MAIN_DISPATCHER)
+    def on_queue_stats(self, ev):
+        counters = {st.queue_id: (st.tx_bytes, st.tx_errors)
+                    for st in ev.msg.body if st.port_no == self.qos_port}
+        point = self.rates.update(counters, time.time())
+        if point is not None:
+            self.history.append(point)
+
+    def api_stats(self):
+        links = sorted({tuple(sorted(l)) for l in PORT_LINK.values()})
+        return {"t": round(time.time(), 3),
+                "slicing": SLICING,
+                "capacity_mbps": self.cfg["link_capacity_mbps"],
+                "total_min_mbps": slice_config.total_min(self.cfg),
+                "bottleneck": port_name(self.cfg),
+                "switches": sorted(self.datapaths),
+                "paths": {k: "-".join(v) for k, v in sorted(self.cfg["paths"].items())},
+                "queues": [{"queue": q, "name": n} for q, n in sorted(self.queue_names.items())],
+                "slices": self.cfg["slices"],
+                "links": [{"name": "s%d-s%d" % l, "up": frozenset(l) not in self.down_links}
+                          for l in links],
+                "history": list(self.history),
+                "slice_paths": self.slice_paths,
+                "events": list(self.journal)}
 
 
 def _json(code, body):
@@ -370,6 +447,15 @@ class SliceApi(ControllerBase):
     def __init__(self, req, link, data, **config):
         super(SliceApi, self).__init__(req, link, data, **config)
         self.ctrl = data["ctrl"]
+
+    @route("dashboard", "/", methods=["GET"])
+    def dashboard(self, req, **kwargs):
+        with open(DASHBOARD, "rb") as f:        # relu a chaque fois : modifiable sans relancer Ryu
+            return Response(status=200, content_type="text/html", charset="utf-8", body=f.read())
+
+    @route("dashboard", "/stats", methods=["GET"])
+    def stats(self, req, **kwargs):
+        return _json(200, self.ctrl.api_stats())
 
     @route("slices", "/slices", methods=["GET"])
     def list_slices(self, req, **kwargs):
