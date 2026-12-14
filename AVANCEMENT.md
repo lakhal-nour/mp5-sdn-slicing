@@ -162,6 +162,27 @@ dans les deux cas : la différence vient uniquement de la répartition.
   une VM très chargée). Trois pings à 15–19 ms montrent que le chemin réseau peut être rapide : plutôt le 2e suspect.
 - Test proposé : pendant la congestion, ping upf2 → ran (classé urllc : même file q1, même chemin, mais sans UERANSIM).
 
+### Partie 2 – 5G, re-vérification des mesures (2026-12-06 et 2026-12-07)
+Mêmes scénarios que la mesure n°2, relancés pour vérifier que les résultats se reproduisent (sorties brutes dans
+`resultats.txt`).
+
+| Slice | Avec slicing (06/12) | Avec slicing (07/12) | Sans slicing (07/12) |
+|---|---|---|---|
+| embb (5,5 Mbit/s) | 5,46 Mbit/s, 0 % | 5,46 Mbit/s, 0 % | 2,62 Mbit/s, 50,4 % |
+| urllc (0,6 Mbit/s) | 0,60 Mbit/s, 0 % | 0,59 Mbit/s, 0 % | 0,28 Mbit/s, 51,3 % |
+| mmtc (20 × 20 kbit/s) | 0,38 Mbit/s, 0 % | 0,38 Mbit/s, 0 % | 0,23 Mbit/s, 37,5 % |
+| best-effort (20 Mbit/s) | 2,08 Mbit/s, 87,6 % | 2,00 Mbit/s, 88,0 % | 6,34 Mbit/s, 66,8 % |
+| latence robot (médiane) | 69,9 ms | 94,7 ms | 858 ms (14 % de pings perdus) |
+
+- Résultat confirmé : 0 % de pertes pour les 3 slices 5G avec slicing, 37 à 51 % sans.
+- Panne s1-s2 (07/12) : 50/50, 49/50, 50/50 pings ; 10,4 → 43,5 → 10,4 ms ; coupure 0,2 s (comme le 04/12).
+- La latence du robot sous charge varie d'une mesure à l'autre (70 à 95 ms) : même limite qu'avant, cause non
+  localisée.
+
+### Partie 2 – API REST : slice modifiée à chaud (2026-12-14)
+Vidéo (embb) 8 → 4 → 8 Mbit/s pendant le trafic, aucune seconde à 0 : pas de coupure. Détail et analyse dans le
+journal, phase 9.
+
 ### Partie 2 – 5G, mesure n°1 : scénario mal dimensionné (2026-12-04)
 
 Sens descendant, 20 s, goulot 10 Mbit/s, 22/22 terminaux connectés. « sans » = Ryu `SLICING=0`, « avec » = `SLICING=1`.
