@@ -227,3 +227,52 @@ Aucune seconde a 0 (pas de coupure). Total : 6.64 Mbit/s recus, 5309/31094 perte
 Best-effort : 2.14 Mbit/s recus en moyenne sur 70 s, 89 % de pertes
 Refus a chaud : PUT embb {"min_mbps": 9, "max_mbps": 10} -> somme des minimums (12.5) > capacite (10)
 
+2026-12-14 18:08:48
+Resultats 5G [avec] (mesures cote terminaux, sens descendant)
+Slice        Demande          Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------------
+embb         5,5 Mbit/s       5.26           0.96       0.1 %
+urllc        0,6 Mbit/s       0.57           2.40       0.0 %
+mmtc         20 x 20 kbit/s   0.39           27.08      0.2 % (20/20 capteurs)
+best-effort  20 Mbit/s        1.97           5.90       88.2 %
+Latence robot (urllc) : moyenne 681.6 ms, mediane 604.5 ms, min 217.0, max 1883.0, 1er ping 217.0 ms, pertes ping 0 %
+  chaque ping (ms) : 217 441 557 404 652 665 796 680 465 675 552 530 1026 1883
+
+Files du goulot s1-eth1 (compteurs tc, en-tetes compris)
+File   Slice        Debit fil (Mbit/s)     Paquets rejetes
+q0     embb         5.87                   0
+q1     urllc        0.86                   0
+q2     mmtc         0.76                   0
+q3     control      0.00                   0
+q4     best-effort  2.43                   31422
+Total               9.92                   31422
+
+2026-12-14 18:12:17
+Resultats 5G [sans] (mesures cote terminaux, sens descendant)
+Slice        Demande          Recu (Mbit/s)  Gigue (ms) Pertes  
+------------------------------------------------------------------
+embb         5,5 Mbit/s       2.43           5.70       53.9 %
+urllc        0,6 Mbit/s       0.28           2.14       51.9 %
+mmtc         20 x 20 kbit/s   0.22           18.45      43.6 % (20/20 capteurs)
+best-effort  20 Mbit/s        6.40           1.48       66.7 %
+Latence robot (urllc) : moyenne 875.9 ms, mediane 857.0 ms, min 816.0, max 956.0, 1er ping 851.0 ms, pertes ping 50 %
+  chaque ping (ms) : 851 857 818 816 935 898 956
+
+Files du goulot s1-eth1 (compteurs tc, en-tetes compris)
+File   Slice        Debit fil (Mbit/s)     Paquets rejetes
+q0     embb         10.42                  37772
+q1     urllc        0.00                   0
+q2     mmtc         0.00                   0
+q3     control      0.00                   0
+q4     best-effort  0.00                   0
+Total               10.42                  37772
+
+2026-12-14 18:17:11
+Resultats panne s1-s2 (ping srv -> robot 10.46.0.2, slice urllc)
+Phase                          Envoyes    Recus      Latence mediane
+------------------------------------------------------------------
+avant (chemin rapide s2)       50         50         11.1 ms
+pendant la panne (s3 attendu)  50         50         42.5 ms
+apres retour du lien           50         50         11.3 ms
+Plus longue coupure : 0.0 s (0 pings perdus au total sur 150)
+

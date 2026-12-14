@@ -180,6 +180,27 @@ Mêmes scénarios que la mesure n°2, relancés pour vérifier que les résultat
 - La latence du robot sous charge varie d'une mesure à l'autre (70 à 95 ms) : même limite qu'avant, cause non
   localisée.
 
+### Partie 2 – 5G, mesures pendant les tests du tableau de bord (2026-12-14)
+Mêmes scénarios, lancés avec le tableau de bord ouvert dans Firefox (sorties brutes dans `resultats.txt`).
+
+| Slice | Avec slicing | Sans slicing |
+|---|---|---|
+| embb (5,5 Mbit/s) | 5,26 Mbit/s, 0,1 % | 2,43 Mbit/s, 53,9 % |
+| urllc (0,6 Mbit/s) | 0,57 Mbit/s, 0 % | 0,28 Mbit/s, 51,9 % |
+| mmtc (20 × 20 kbit/s) | 0,39 Mbit/s, 0,2 % (20/20) | 0,22 Mbit/s, 43,6 % (20/20) |
+| best-effort (20 Mbit/s) | 1,97 Mbit/s, 88,2 % | 6,40 Mbit/s, 66,7 % |
+| latence robot (médiane) | **604 ms** (217 → 1 883 ms) | 857 ms (50 % de pings perdus) |
+
+- Débits et pertes : résultat confirmé une 4e fois (slices 5G protégées avec slicing, ~50 % de pertes sans).
+  Files du goulot : aucun rejet sauf best-effort (avec) ; tout dans q0, 37 772 rejets (sans).
+- Panne s1-s2 (`panne5g`, 18:17) : 50/50, 50/50, 50/50 pings ; 11,1 → 42,5 → 11,3 ms ; **aucun ping perdu**.
+- ⚠ **Anomalie : latence du robot avec slicing ~600 ms**, qui augmente pendant la mesure (alors que 70 à 95 ms
+  les 04, 06 et 07/12). Le débit de urllc sur le fil (0,86 Mbit/s) reste sous son minimum (1 Mbit/s) et sa file
+  n'a rien rejeté : le retard ne vient sans doute pas de la file q1 du goulot. Hypothèse non vérifiée : la VM
+  manque de processeur (Firefox redessine la page chaque seconde pendant que UERANSIM simule 22 terminaux), ce qui
+  ralentit le traitement des paquets par UERANSIM. À vérifier : refaire `mesure5g avec` **page fermée** ; si la
+  latence revient à ~80 ms, ne pas laisser la page ouverte pendant les mesures de latence.
+
 ### Partie 2 – API REST : slice modifiée à chaud (2026-12-14)
 Vidéo (embb) 8 → 4 → 8 Mbit/s pendant le trafic, aucune seconde à 0 : pas de coupure. Détail et analyse dans le
 journal, phase 9.
