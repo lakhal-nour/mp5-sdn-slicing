@@ -620,6 +620,29 @@ But de la partie ML : un agent qui prévoit la demande de chaque slice et ajuste
   le fil) + figure `ml/figures/essais.png`. Tests : `.venv/bin/python -B ml/test_ml_agent.py` (32, dont un faux
   Ryu avec le vrai contrôle d'admission).
 
+### Phase 11 – Bonus ML, étape 4 : premiers essais réels (2026-12-19, journée 100 jamais vue)
+Ryu **relancé avant chaque essai** (sinon il garde les liens « en panne » de la topologie précédente → ran
+injoignable, vu sur un premier essai réactif raté). `.venv/bin/python -B ml/comparer.py 100` :
+
+| Mode | pertes vidéo pointe | total | délai vidéo pointe | délai vidéo transition* | robot | best-effort calme/pointe |
+|---|---|---|---|---|---|---|
+| statique | 10,7 % | 5,6 % | 1 611 ms | 899 ms | 0 % | 3,0 / 1,19 Mbit/s |
+| réactif | 0,0 % | 0,0 % | 411 ms | 296 ms | 0 % | 3,0 / 0,23 Mbit/s |
+| ML | 0,2 % | 0,1 % | 439 ms | **165 ms** | 0,1 % | 3,0 / 0,23 Mbit/s |
+
+\* transition = 10 dernières s de montée + 10 premières s de pointe (médiane).
+- La boucle automatique (réactif ou ML) supprime les pertes de la pointe (10,7 % → ~0) en prenant la part du
+  best-effort (1,19 → 0,23 Mbit/s), puis la lui rend au calme (3,0).
+- **Apport propre du ML = l'anticipation** : l'agent ML monte la vidéo quand la demande mesurée n'est qu'à
+  2,8 Mbit/s (prévision 6,4), le réactif attend 7,2. Pendant la transition, le délai de la vidéo est
+  presque divisé par 2 (165 ms contre 296 ms, max 277 contre 324). Sur les pertes, pas de différence : cette
+  pointe (8,2 sur le fil) tient dans ce que l'agent peut libérer, le réactif suffit.
+- Pics de délai pendant l'essai ML (s 86–102 et s 142, au calme) **en même temps sur la vidéo et le robot**,
+  qui n'ont ni la même file ni le même chemin, sans aucune décision de l'agent à ces instants → hoquet de la
+  VM / UERANSIM (cf. anomalie de latence du robot), pas le slicing. Ils causent les 0,2 % / 0,1 % de pertes.
+- Biais à corriger : dans l'essai réactif, la 1re hausse (6,69) a été refusée par l'admission à cause d'un
+  arrondi (somme 10,000000000000002, bug corrigé dans 47acbca) → le réactif a perdu ~3 s. À refaire.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).

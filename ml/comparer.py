@@ -44,6 +44,13 @@ def resume(lignes, stats):
         out["delai_embb_ms"][ph] = trafic.mediane([nombre(l["embb_delai_ms"]) for l in ls
                                                     if nombre(l["embb_delai_ms"]) is not None])
     out["pertes_embb"]["total"] = pertes(lignes, "embb")
+    # Transition : 10 dernieres s de montee + 10 premieres s de pointe (la ou anticiper compte)
+    idx = [i for i, l in enumerate(lignes) if l["phase"] == "pointe"]
+    if idx:
+        t = [nombre(l["embb_delai_ms"]) for l in lignes[max(0, idx[0] - 10):idx[0] + 10]]
+        t = [v for v in t if v is not None]
+        out["delai_embb_transition_ms"] = trafic.mediane(t)
+        out["delai_embb_transition_max_ms"] = max(t) if t else None
     out["pertes_urllc"] = pertes(lignes, "urllc")
     out["delai_urllc_ms"] = trafic.mediane([nombre(l["urllc_delai_ms"]) for l in lignes
                                             if nombre(l["urllc_delai_ms"]) is not None])
@@ -63,7 +70,7 @@ def figure(chemin, donnees):
         print("(matplotlib absent : pas de figure)")
         return
     couleurs = {"statique": "#d1495b", "reactif": "#f4a259", "ml": "#2a9d8f"}
-    fig, (h, b) = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+    fig, (h, b, dl) = plt.subplots(3, 1, figsize=(9, 8.5), sharex=True)
     lignes0 = next(iter(donnees.values()))[0]
     s = [int(l["s"]) for l in lignes0]
     h.plot(s, [collecte.sur_le_fil(float(l["demande_embb"])) for l in lignes0], color="black", lw=2,
@@ -73,11 +80,15 @@ def figure(chemin, donnees):
         h.plot(s, [float(l["embb_recu"]) * 1386 / 1300 for l in lignes], color=couleurs[mode], lw=1.3,
                label="recu (%s)" % mode)
         b.plot(s, [float(l["embb_pertes"]) for l in lignes], color=couleurs[mode], lw=1.3, label=mode)
+        dl.plot(s, [nombre(l["embb_delai_ms"]) for l in lignes], color=couleurs[mode], lw=1.3, label=mode)
     h.set_ylabel("Mbit/s")
     h.legend(fontsize=8)
     b.set_ylabel("pertes video (%)")
-    b.set_xlabel("seconde de la journee")
     b.legend(fontsize=8)
+    dl.set_yscale("log")
+    dl.set_ylabel("delai video (ms, log)")
+    dl.set_xlabel("seconde de la journee")
+    dl.legend(fontsize=8)
     h.set_title("Meme journee, trois gestionnaires")
     fig.tight_layout()
     os.makedirs(os.path.dirname(chemin), exist_ok=True)
@@ -103,15 +114,16 @@ def main():
         sys.exit("Aucun essai trouve.")
 
     print("\nJournee %d : video (embb) - pertes %% par phase, delai median a la pointe" % graine)
-    print("%-9s %-7s %-7s %-7s %-9s %-7s %-12s %-10s %s" % ("Mode", "calme", "montee", "pointe", "descente",
-                                                            "total", "delai pointe", "robot",
-                                                            "best-effort calme/pointe"))
-    print("-" * 96)
+    print("%-9s %-7s %-7s %-7s %-9s %-7s %-12s %-12s %-10s %s" % (
+        "Mode", "calme", "montee", "pointe", "descente", "total", "delai pointe", "delai trans.", "robot",
+        "best-effort calme/pointe"))
+    print("-" * 110)
     for mode, r in res.items():
         p = r["pertes_embb"]
-        print("%-9s %-7s %-7s %-7s %-9s %-7s %-12s %-10s %s / %s Mbit/s" % (
+        print("%-9s %-7s %-7s %-7s %-9s %-7s %-12s %-12s %-10s %s / %s Mbit/s" % (
             mode, p["calme"], p["montee"], p["pointe"], p["descente"], p["total"],
             "%.0f ms" % r["delai_embb_ms"]["pointe"] if r["delai_embb_ms"]["pointe"] else "-",
+            "%.0f ms" % r["delai_embb_transition_ms"] if r.get("delai_embb_transition_ms") else "-",
             "%s %%" % r["pertes_urllc"], r["best_effort_mbps_calme"], r["best_effort_mbps_pointe"]))
     with open(os.path.join(ML, "resultats_essais.json"), "w") as f:
         json.dump({"graine": graine, "essais": res}, f, indent=2)
