@@ -658,6 +658,38 @@ corrigé (aucun refus d'admission dans le journal de l'agent). `.venv/bin/python
 - La boucle automatique supprime les pertes (10,9 % → 0) en prenant la part du best-effort à la pointe.
 - **Apport du ML = l'anticipation** : à la pointe, délai de la vidéo divisé par 3 par rapport au réactif
   (60 contre 191 ms), car la vidéo est montée avant que la file q0 se remplisse. Le robot n'est jamais touché.
+- Vérification dans les journaux de l'agent (`ml/journaux/agent_20261219_225747.csv` réactif,
+  `agent_20261219_230848.csv` ML) : le ML monte la vidéo quand la demande mesurée n'est qu'à 2,6 Mbit/s
+  (prévision 6,0) et atteint le maximum (7,49) en 2 s, contre 5 s pour le réactif. Minimum vidéo moyen
+  identique (6,34 ML contre 6,37 réactif) : le gain vient de l'anticipation, pas d'une réservation en plus.
+
+### Phase 11 – Bilan objectif du ML et suite (2026-12-19)
+**Solide** : même journée pour les 3 modes (graine 100, jamais vue à l'entraînement), essais dans les mêmes
+conditions ; modèle validé par journée (bat naïve, tendance et régression linéaire) ; boucle fermée complète
+(/stats → prévision → PUT /slices), aucun refus d'admission, robot jamais touché.
+
+**Fragile (à dire dans le rapport)** :
+1. Un seul essai par mode : les délais dépendent de la charge de la VM (calme ~50 ms aux premiers essais,
+   28 ms ce soir) → « 60 contre 191 ms » est encourageant, pas encore une preuve.
+2. Sur les pertes, ML = réactif (0 % tous les deux) : son seul apport mesuré est le délai en transition.
+   Cause : le réactif réagit en 1 s, presque instantanément, donc il rattrape vite.
+3. Coût voulu : le best-effort tombe à 0,22 Mbit/s à la pointe.
+4. Pointe plus haute non testée : au-delà de ~8,2 Mbit/s sur le fil, pertes dans tous les modes (capacité).
+
+En résumé : la prédiction est complète techniquement, mais son **utilité** n'est pas encore bien démontrée.
+
+**Autres usages possibles du ML** (non faits) : classification du trafic par son comportement (sans l'IP de
+l'UPF), détection d'anomalies (capteur qui envoie 100× trop), apprentissage par renforcement (trop d'essais
+nécessaires avant le 26), choix du chemin (peu utile avec 2 chemins). Choix : renforcer la prédiction d'abord ;
+la détection d'anomalies serait le meilleur ajout s'il reste du temps.
+
+**Suite prévue** :
+- **A (prioritaire)** : délai de réaction réglable dans l'agent (0, 3, 5, 10 s avant qu'une décision
+  s'applique, comme dans un vrai réseau où changer une slice prend des secondes) et comparaison réactif / ML
+  pour chaque délai → montrer le cas où le ML évite des pertes que le réactif ne peut pas éviter.
+- B : refaire statique / réactif / ML sur les graines 101 et 102 (résultat qui se répète).
+- C : courbe « demande réelle / prévision ML » en direct dans le tableau de bord (démo).
+- D : partie ML du rapport (but, modèle, essais, limites).
 
 ## Comment relancer
 
