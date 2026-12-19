@@ -547,6 +547,19 @@ robot remonte au contrôleur (packet-in) ; 4) Ryu prend le premier chemin de la 
 
 **Reste possible** : captures du tableau de bord pendant `mesure5g avec` et `mesure5g sans` pour la démo.
 
+### Phase 11 – Bonus ML, étape 1 : générateur de trafic à profil variable (2026-12-19, branche `ml`)
+But de la partie ML : un agent qui prévoit la demande de chaque slice et ajuste les minimums par l'API REST
+**avant** la congestion. Comparaison prévue sur le même trafic : statique / règle réactive / ML.
+- `ml/trafic.py` : « journée » accélérée de 180 s tirée d'une graine (même graine = même trafic). Vidéo embb
+  calme (1,5–2,5 Mbit/s) → montée → pointe (7–8,5 Mbit/s, soit ~7,5–9 sur le fil, au-dessus du minimum 6)
+  → descente → calme. Émetteur UDP (srv) et récepteur (ran) maison : chaque paquet porte son numéro, sa seconde
+  d'émission et son heure d'envoi, d'où **pertes et délai pour chaque seconde** (iperf3 ne donne qu'un total).
+- `ml/journee.py` + mode `sudo python3 topo.py ml5g <etiquette> [nb_journees] [graine]` : embb (profil),
+  urllc 0,6 Mbit/s (outil maison), mmtc 20×20 kbit/s et best-effort 20 Mbit/s (iperf3, comme la mesure 5G).
+  Résultats dans `ml/runs/<etiquette>/j<graine>/journee.csv` (une ligne par seconde) + résumé par phase.
+- Tests : `python3 -B ml/test_ml_trafic.py` (21, dont un vrai envoi/réception sur 127.0.0.1). Anciens tests inchangés.
+- À faire : essai réel dans Mininet (attendu : pertes embb pendant la pointe en mode statique).
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).

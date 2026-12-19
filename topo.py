@@ -28,6 +28,9 @@ Utilisation :
   sudo python3 topo.py panne5g
                               -> lance la 5G, coupe le lien s1-s2 de t=10 s a t=20 s pendant
                                  un ping du robot (Ryu SLICING=1 doit rerouter par s3).
+  sudo python3 topo.py ml5g <etiquette> [nb_journees] [graine]
+                              -> partie ML : lance la 5G et joue des "journees" de trafic
+                                 (video qui monte et descend), resultats dans ml/runs/.
   Pour la 5G : arreter d'abord les services (sudo systemctl stop 'open5gs-*' mongod).
 """
 import os
@@ -119,9 +122,11 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     etiquette = sys.argv[2] if len(sys.argv) > 2 else ""
     avec_controleur = mode != "seul"
-    avec_5g = mode in ("5g", "mesure5g", "panne5g")
+    avec_5g = mode in ("5g", "mesure5g", "panne5g", "ml5g")
     if mode == "mesure5g" and etiquette not in ("avec", "sans"):
         sys.exit("Usage : sudo python3 topo.py mesure5g avec|sans")
+    if mode == "ml5g" and not etiquette:
+        sys.exit("Usage : sudo python3 topo.py ml5g <etiquette> [nb_journees] [graine]")
     if avec_5g and services_actifs():
         sys.exit("Services encore actifs : %s\nLance d'abord : sudo systemctl stop 'open5gs-*' mongod"
                  % ", ".join(services_actifs()))
@@ -162,6 +167,12 @@ def main():
                 return
             if mode == "panne5g":
                 lancer_5g.panne(net, ue_ips)
+                return
+            if mode == "ml5g":
+                from ml import journee
+                nb = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+                graine = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+                journee.lancer(net, ue_ips, etiquette, nb, graine)
                 return
         CLI(net)
     finally:
