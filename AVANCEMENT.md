@@ -558,7 +558,24 @@ But de la partie ML : un agent qui prévoit la demande de chaque slice et ajuste
   urllc 0,6 Mbit/s (outil maison), mmtc 20×20 kbit/s et best-effort 20 Mbit/s (iperf3, comme la mesure 5G).
   Résultats dans `ml/runs/<etiquette>/j<graine>/journee.csv` (une ligne par seconde) + résumé par phase.
 - Tests : `python3 -B ml/test_ml_trafic.py` (21, dont un vrai envoi/réception sur 127.0.0.1). Anciens tests inchangés.
-- À faire : essai réel dans Mininet (attendu : pertes embb pendant la pointe en mode statique).
+- Essai réel (graine 1, slicing statique, Ryu SLICING=1) — pertes % / délai médian ms par phase :
+
+  | Slice | calme | montée | pointe | descente |
+  |---|---|---|---|---|
+  | embb | 0,0 / 53 | 0,0 / 67 | **18,3 / 1606** | 6,6 / 1096 |
+  | urllc | 0,0 / 40 | 0,0 / 48 | 0,0 / 52 | 0,0 / 43 |
+
+  Comme prévu : à la pointe la vidéo veut ~8,5 Mbit/s sur le fil mais n'a que 6 garantis + une part du reste
+  (hbe prend jusqu'à 3) → 18 % de pertes et 1,6 s d'attente dans la file pleine (encore 6,6 % pendant la
+  descente, le temps que la file se vide). Le robot n'est pas touché. C'est le cas que l'agent ML doit corriger.
+
+### Phase 11 – Bonus ML, étape 2 : collecte des données (2026-12-19)
+- `ml/collecte.py` : pendant chaque journée, un fil lit GET /stats chaque seconde → `stats.csv` (débit sur le
+  fil et rejets des 5 files). Le modèle n'apprend que sur ce que l'agent pourra voir en direct.
+- Exemples d'apprentissage : entrée = 10 dernières secondes de la **demande estimée** de la vidéo (débit passé
+  + paquets rejetés × 1386 o, car le débit seul plafonne pendant la congestion) ; cible = vraie demande sur le
+  fil 5 s plus tard (connue par le profil). `python3 -B ml/collecte.py ml/runs/collecte` → `ml/donnees/`.
+- Tests : `python3 -B ml/test_ml_collecte.py` (18, dont le collecteur face à un faux /stats).
 
 ## Comment relancer
 

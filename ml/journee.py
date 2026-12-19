@@ -9,7 +9,8 @@ Pour chaque journee (graine, graine+1, ...) :
   - mmtc  : 20 capteurs x 20 kbit/s (iperf3, comme la mesure 5G)
   - best-effort : 20 Mbit/s depuis hbe (iperf3) : le "voisin genant"
 Resultats dans ml/runs/<etiquette>/j<graine>/ : profil.csv, envoyes/recus par slice,
-journee.csv (fusion seconde par seconde) ; resume des pertes par phase a l'ecran.
+journee.csv (fusion seconde par seconde), stats.csv (GET /stats de Ryu, seconde par
+seconde : ce que l'agent verra) ; resume des pertes par phase a l'ecran.
 """
 import csv
 import os
@@ -21,6 +22,7 @@ from mininet.log import info
 ML = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ML)
 import trafic  # noqa: E402
+import collecte  # noqa: E402
 
 RUNS = os.path.join(ML, "runs")
 TRAFIC = os.path.join(ML, "trafic.py")
@@ -54,7 +56,10 @@ def jouer(net, ue_ips, dossier, graine, duree=trafic.DUREE_JOURNEE):
         ran.cmd("iperf3 -s -B %s -p %d -1 > /dev/null 2>&1 &" % (f["dst"], f["port"]))
     time.sleep(2)
 
-    # emetteurs : tous en meme temps
+    # collecte de /stats (Ryu) pendant toute la journee, puis emetteurs : tous en meme temps
+    col = collecte.Collecteur()
+    col.start()
+    t_debut = time.time()
     for f in autres:
         net.get(f["client"]).cmd("iperf3 -c %s -p %d %s -t %d > /dev/null 2>&1 &"
                                  % (f["dst"], f["port"], f["opts"], duree))
@@ -72,6 +77,11 @@ def jouer(net, ue_ips, dossier, graine, duree=trafic.DUREE_JOURNEE):
         info("    t = %d s\n" % min(duree, time.time() - t0))
     for h in ("ran", "srv", "hbe"):
         net.get(h).cmd("pkill iperf3")
+    col.arreter()
+    stats = collecte.par_seconde(col.points.values(), t_debut, duree)
+    collecte.ecrire_csv(os.path.join(dossier, "stats.csv"), stats)
+    if not col.points:
+        info("!!! Aucune statistique lue sur %s (Ryu lance ?)\n" % collecte.URL_STATS)
 
     resultats = {}
     for sid, (_, taille) in FLUX_ML.items():
