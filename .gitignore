@@ -4,3 +4,5 @@ resultats_*.json
 5g/run/
 ryu.log
 ml/runs/
+.venv/
+ml/modele_foret.pkl

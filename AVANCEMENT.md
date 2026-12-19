@@ -577,6 +577,32 @@ But de la partie ML : un agent qui prévoit la demande de chaque slice et ajuste
   fil 5 s plus tard (connue par le profil). `python3 -B ml/collecte.py ml/runs/collecte` → `ml/donnees/`.
 - Tests : `python3 -B ml/test_ml_collecte.py` (18, dont le collecteur face à un faux /stats).
 
+- Collecte réelle : 12 journées (graines 1 à 12, slicing statique) → 1 992 exemples (`ml/donnees/exemples_collecte.csv`).
+  Vérification journée 1 : à la pointe, demande estimée ≈ 8,9 Mbit/s = vraie demande (la file q0 ne passe que
+  ~7,2, le reste est rejeté) ; retard de quelques secondes au début de la montée et à la descente (la file se
+  remplit puis se vide).
+
+### Phase 11 – Bonus ML, étape 3 : modèle de prévision (2026-12-19)
+- `ml/modele.py` (entrées communes entraînement/agent : 10 s d'historique + pentes 2 s et 5 s, moyenne, écart)
+  et `ml/entrainer.py` (scikit-learn 1.10 dans `~/sdn/.venv`, non commité : `.venv/bin/python -B ml/entrainer.py`).
+- 4 méthodes comparées en **validation croisée par journée** (on teste toujours sur une journée jamais vue) —
+  erreur moyenne de la prévision à 5 s, Mbit/s :
+
+  | Méthode | total | calme | montée | pointe | descente | sous-estimation montée |
+  |---|---|---|---|---|---|---|
+  | naïve (rien ne change) | 1,07 | 0,40 | 2,14 | 0,69 | 2,56 | 2,14 |
+  | tendance (droite) | 1,02 | 0,57 | 1,64 | 0,63 | 2,33 | 1,62 |
+  | régression linéaire | 1,07 | 0,74 | 1,37 | 1,06 | 1,78 | 1,30 |
+  | **Random Forest** | **0,68** | **0,40** | **1,18** | **0,55** | **1,16** | **0,95** |
+
+  La forêt est la meilleure dans toutes les phases : −36 % d'erreur au total, −45 % pendant la montée, −55 %
+  pendant la descente par rapport à la méthode naïve. Elle bat aussi la droite et la régression linéaire, donc
+  le ML apporte plus qu'une règle simple. Entrées les plus utiles : valeur actuelle (68 %), pente 5 s (14 %).
+- Figures `ml/figures/` : prévision vs réel sur la journée 12, erreur par phase, importance des entrées.
+  Sur la journée 12, la forêt voit la montée ~5 s avant la méthode naïve ; défauts : quelques creux pendant la
+  pointe (jusqu'à 6,3) et des petits pics au calme → l'agent devra lisser et garder une marge.
+- Modèle final (12 journées) : `ml/modele_foret.pkl` (non commité, 7 Mo : recréé par `ml/entrainer.py` en ~1 min). Tests : `.venv/bin/python -B ml/test_ml_modele.py` (13).
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
