@@ -39,19 +39,29 @@ check("supplement max = 0,5 libre + 0,8 best-effort + 0,2 mmtc = 1,5", agent.sup
 p = agent.plan(base, CAP, 6.0)
 check("besoin <= 6 : configuration de depart", p == {"embb": (6, 10), "best-effort": (1, 3), "mmtc": (1, 2)})
 p = agent.plan(base, CAP, 6.5)
-check("6,5 : la marge libre suffit, best-effort garde son minimum", p["embb"][0] == 6.5 and p["best-effort"][0] == 1)
+check("6,5 : la marge libre suffit (6,49 : somme touchant 10 evitee), best-effort garde son minimum", p["embb"][0] == 6.49 and p["best-effort"][0] == 1)
 p = agent.plan(base, CAP, 7.0)
-check("7,0 : best-effort 1 -> 0,5", p["embb"][0] == 7.0 and p["best-effort"][0] == 0.5 and p["mmtc"][0] == 1)
+check("7,0 : best-effort 1 -> 0,5 (video 6,99)", p["embb"][0] == 6.99 and p["best-effort"][0] == 0.5 and p["mmtc"][0] == 1)
 p = agent.plan(base, CAP, 9.0)
-check("9,0 : borne a 7,5 ; best-effort 0,2 ; mmtc 0,8", p["embb"][0] == 7.5 and p["best-effort"][0] == 0.2
+check("9,0 : borne a 7,49 (marge d'arrondi) ; best-effort 0,2 ; mmtc 0,8", p["embb"][0] == 7.49 and p["best-effort"][0] == 0.2
       and p["mmtc"][0] == 0.8)
 check("9,0 : plafond best-effort abaisse a 0,5", p["best-effort"][1] == 0.5)
 check("robot et signalisation jamais dans le plan", "urllc" not in p and "control" not in p)
-for b in [x / 10 for x in range(40, 100)]:
+mauvais = []
+for b in [x / 100 for x in range(400, 1000)]:
     p = agent.plan(base, CAP, b)
-    if somme_min(p) > CAP + 1e-9 or p["best-effort"][1] < p["best-effort"][0]:
-        break
-check("pour tout besoin de 4 a 10 : somme des minimums <= 10 et min <= max", b == 9.9)
+    c = slice_config.load(os.path.join(os.path.dirname(ICI), "slices.json"))
+    try:                                    # le VRAI controle d'admission, slice par slice
+        for sid, (mn, mx) in agent.ordre({k: base[k] for k in p}, p):
+            c = slice_config.update_slice(c, sid, {"min_mbps": mn, "max_mbps": mx})
+    except slice_config.ConfigError:
+        mauvais.append(b)
+    if p["best-effort"][1] < p["best-effort"][0]:
+        mauvais.append(b)
+check("besoin de 4 a 10 par pas de 0,01 : jamais refuse par l'admission (bug du 6,69 corrige)%s"
+      % ("" if not mauvais else " %s" % mauvais[:5]), not mauvais)
+p = agent.plan(base, CAP, 6.69)
+check("6,69 : accepte (somme exacte <= 10)", agent.somme_ryu(base, p) <= CAP)
 
 # --- ordre : la somme ne depasse jamais 10 entre deux appels ------------------------
 def rejoue(actuel, nouveau):
@@ -81,11 +91,11 @@ check("statique : aucune action", d.decider(monte, 0)[2] == [])
 d = agent.Decideur(base, CAP, predire=lambda f: 9.0 if f[-1] > 3 else 2.0, mode="reactif")
 check("reactif au calme : aucune action", d.decider(calme, 0)[2] == [])
 b, prev, ch = d.decider([2] * 9 + [6.8], 1)
-check("reactif : suit la demande mesuree (6,8 + 0,3)", b == 6.8 and dict(ch)["embb"][0] == 7.1)
+check("reactif : suit la demande mesuree (6,8 + 0,3 -> 7,09)", b == 6.8 and dict(ch)["embb"][0] == 7.09)
 d = agent.Decideur(base, CAP, predire=lambda f: 8.0, mode="ml")
 b, prev, ch = d.decider([2] * 9 + [5.0], 1)
 check("ml : agit sur la prevision (8) avant que la demande mesuree (5) depasse 6",
-      prev == 8.0 and b == 8.0 and dict(ch)["embb"][0] == 7.5)
+      prev == 8.0 and b == 8.0 and dict(ch)["embb"][0] == 7.49)
 for sid, v in ch:
     d.applique(sid, v, 1)
 d.predire = lambda f: 2.0
@@ -166,7 +176,7 @@ for i, dm in enumerate(demandes):
 reel = {s["id"]: s for s in ryu.cfg["slices"]}
 check("integration : aucun refus du controle d'admission", ryu.refus == 0)
 check("integration : somme des minimums jamais > 10 (max %.2f)" % ryu.max_somme, ryu.max_somme <= CAP + 1e-9)
-check("integration : la video monte a 7,5 pendant la pointe", max(embb_min) == 7.5)
+check("integration : la video monte a 7,49 pendant la pointe", max(embb_min) == 7.49)
 check("integration : monte avant que la demande atteigne 6 (anticipation)",
       embb_min[demandes.index(5)] > 6)
 check("integration : retour a la configuration de depart au calme",

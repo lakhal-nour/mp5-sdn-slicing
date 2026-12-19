@@ -80,9 +80,20 @@ def plan(base, capacite, embb_min):
     # le plafond du best-effort descend avec le supplement (sinon il emprunte quand meme)
     be_max = base["best-effort"][1] - (base["best-effort"][1] - BE_MAX_BAS) * (supp / smax if smax else 0)
     r = lambda v: round(v + 1e-9, 2)  # noqa: E731
-    return {"embb": (r(e0 + supp), base["embb"][1]),
-            "best-effort": (r(be_min), r(max(be_max, be_min))),
-            "mmtc": (r(mm_min), mm_max)}
+    out = {"embb": (r(e0 + supp), base["embb"][1]),
+           "best-effort": (r(be_min), r(max(be_max, be_min))),
+           "mmtc": (r(mm_min), mm_max)}
+    # Ryu additionne des nombres a virgule, dans un ordre qui change apres chaque modification :
+    # 6,69 + ... peut donner 10,000000000000002 > 10 (refus). On garde donc une marge minuscule
+    # (valable quel que soit l'ordre) : si la somme touche 10, la video cede 0,01.
+    while out["embb"][0] > e0 and somme_ryu(base, out) > capacite - 1e-6:
+        out["embb"] = (round(out["embb"][0] - 0.01, 2), out["embb"][1])
+    return out
+
+
+def somme_ryu(base, changes):
+    """Somme des minimums (ordre du fichier de slices)."""
+    return sum(changes.get(sid, v)[0] for sid, v in base.items())
 
 
 def ordre(actuel, nouveau):
