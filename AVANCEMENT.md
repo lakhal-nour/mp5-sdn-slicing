@@ -643,6 +643,22 @@ injoignable, vu sur un premier essai réactif raté). `.venv/bin/python -B ml/co
 - Biais à corriger : dans l'essai réactif, la 1re hausse (6,69) a été refusée par l'admission à cause d'un
   arrondi (somme 10,000000000000002, bug corrigé dans 47acbca) → le réactif a perdu ~3 s. À refaire.
 
+### Phase 11 – Bonus ML, étape 4 : essais refaits (2026-12-19 soir, journée 100, mêmes conditions)
+Les 3 essais refaits à la suite (23 h 02 – 23 h 23), Ryu et agent relancés avant chaque essai, bug d'arrondi
+corrigé (aucun refus d'admission dans le journal de l'agent). `.venv/bin/python -B ml/comparer.py 100` :
+
+| Mode | pertes vidéo pointe | descente | total | délai vidéo pointe | délai vidéo transition | robot | best-effort calme/pointe |
+|---|---|---|---|---|---|---|---|
+| statique | 10,9 % | 3,7 % | 5,7 % | 1 568 ms | 844 ms | 0 % | 3,0 / 1,2 Mbit/s |
+| réactif | 0,0 % | 0,0 % | 0,0 % | 191 ms | 57 ms | 0 % | 3,0 / 0,22 Mbit/s |
+| **ML** | **0,0 %** | **0,0 %** | **0,0 %** | **60 ms** | **45 ms** | 0 % | 3,0 / 0,23 Mbit/s |
+
+- VM moins chargée que pour les premiers essais (délai au calme 28 ms au lieu de ~50) : pas de hoquets, ces
+  chiffres remplacent ceux des premiers essais.
+- La boucle automatique supprime les pertes (10,9 % → 0) en prenant la part du best-effort à la pointe.
+- **Apport du ML = l'anticipation** : à la pointe, délai de la vidéo divisé par 3 par rapport au réactif
+  (60 contre 191 ms), car la vidéo est montée avant que la file q0 se remplisse. Le robot n'est jamais touché.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
