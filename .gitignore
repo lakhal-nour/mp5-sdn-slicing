@@ -6,3 +6,4 @@ ryu.log
 ml/runs/
 .venv/
 ml/modele_foret.pkl
+ml/journaux/

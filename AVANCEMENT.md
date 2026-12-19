@@ -603,6 +603,23 @@ But de la partie ML : un agent qui prévoit la demande de chaque slice et ajuste
   pointe (jusqu'à 6,3) et des petits pics au calme → l'agent devra lisser et garder une marge.
 - Modèle final (12 journées) : `ml/modele_foret.pkl` (non commité, 7 Mo : recréé par `ml/entrainer.py` en ~1 min). Tests : `.venv/bin/python -B ml/test_ml_modele.py` (13).
 
+### Phase 11 – Bonus ML, étape 4 : l'agent (boucle fermée) (2026-12-19)
+- `ml/agent.py` (`.venv/bin/python -B ml/agent.py --mode statique|reactif|ml`, sans sudo) : chaque seconde il lit
+  /stats, calcule le besoin de la vidéo et envoie les minimums par PUT /slices.
+  - **réactif** = règle simple : besoin = demande mesurée maintenant. **ml** = besoin = prévision à 5 s de la forêt
+    (plus haute des 3 dernières, jamais sous la demande mesurée). Les deux modes ne diffèrent que par la prévision.
+  - Plan : la vidéo prend d'abord la marge libre (0,5), puis le best-effort (min 1 → 0,2, plafond 3 → 0,5), puis
+    les capteurs (1 → 0,8) ; minimum vidéo de 6 à 7,5. Le robot et la signalisation ne sont jamais touchés.
+  - Ordre des appels : on libère avant de monter la vidéo, on baisse la vidéo avant de rendre → l'admission ne
+    refuse jamais (somme ≤ 10 à chaque instant). Hystérésis : écart ≥ 0,2, baisse au plus toutes les 3 s.
+  - État en direct `GET http://127.0.0.1:8081/ml/state` (CORS pour le tableau de bord), `POST /ml/mode`.
+    Journal seconde par seconde `ml/journaux/agent_<date>.csv`. Ctrl+C remet slices.json.
+- Limite physique mesurée (12 journées) : à la pointe, vidéo 7,2 + best-effort 1,2 + autres 1,6 = 10 Mbit/s.
+  En coupant le best-effort, la vidéo peut monter à ~8,2 au mieux : les pointes plus hautes gardent des pertes.
+- `ml/comparer.py` : tableau statique / réactif / ml sur la même journée (graine 100, jamais vue : pointe 8,2 sur
+  le fil) + figure `ml/figures/essais.png`. Tests : `.venv/bin/python -B ml/test_ml_agent.py` (32, dont un faux
+  Ryu avec le vrai contrôle d'admission).
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
