@@ -96,7 +96,8 @@ Avec Ryu et `topo.py` lancés, ouvrir **http://127.0.0.1:8080/** dans un navigat
 rafraîchie chaque seconde, montre :
 - le débit et les paquets rejetés de chaque slice sur le goulot ;
 - le tableau des slices (débits garantis, chemin actuel, `SECOURS` pendant une panne), avec des boutons pour les modifier ;
-- l'état des liens et le journal du contrôleur.
+- l'état des liens et le journal du contrôleur ;
+- si l'agent ML tourne : la demande de la vidéo, sa prévision à 5 s et le débit garanti (boutons statique / réactif / ML).
 
 Ryu obtient ces chiffres en demandant chaque seconde à s1 les compteurs de ses files (message OpenFlow
 « queue stats »).
@@ -111,6 +112,63 @@ curl -X DELETE localhost:8080/slices/mmtc                                     # 
 Chaque demande repasse le contrôle d'admission. Les débits sont changés dans la file HTB existante par **OVSDB**,
 le protocole de configuration d'Open vSwitch (OpenFlow choisit la file d'un paquet, OVSDB règle le débit de la
 file) : le trafic n'est pas coupé. Les changements restent en mémoire, `slices.json` n'est pas modifié.
+
+## Bonus : agent ML qui anticipe la demande (branche `ml`)
+
+**Idée** : au lieu de garder des débits garantis fixes, un agent **prévoit la demande de la vidéo 5 s à l'avance**
+(Random Forest, scikit-learn) et ajuste les slices **avant** la congestion.
+
+```
+Ryu  --GET /stats-->  agent ML  --prévision à 5 s-->  PUT /slices/...  -->  Ryu (contrôle d'admission)  -->  files HTB
+```
+
+- L'agent passe par **la même API REST** qu'un opérateur humain : le contrôle d'admission de Ryu reste le garde-fou.
+- À la pointe, la vidéo prend la marge libre, puis la part du best-effort, puis un peu des capteurs.
+  **Le robot (urllc) et la signalisation ne sont jamais touchés.**
+- Ryu mesure la demande **avant le goulot** (octets reçus de upf1 par s4), et non à la sortie de la file :
+  les paquets qui attendent dans la file ne faussent plus la mesure.
+
+### Résultat : la même journée de trafic, trois façons de gérer les slices
+
+![Comparaison statique / réactif / ML](ml/figures/comparaison_essais.png)
+
+| Mode | Ce qu'il fait | Pertes vidéo (pointe) | Délai vidéo (pointe) | Pertes robot | Best-effort à la pointe |
+|---|---|---|---|---|---|
+| statique | rien : débits de `slices.json` | 10,8 % | 1 567 ms | 0 % | 1,20 Mbit/s |
+| réactif | règle simple : suit la demande mesurée **maintenant** | **0 %** | 234 ms | 0 % | 0,22 Mbit/s |
+| **ML** | suit la demande **prévue dans 5 s** | **0 %** | **67 ms** | 0 % | 0,23 Mbit/s |
+
+Journée de test n° 100 (jamais vue à l'entraînement) ; résultat reproduit deux jours de suite (le 19/12 : 60 ms
+contre 191 ms).
+
+**Ce qu'il faut retenir**
+1. **Sans agent**, la vidéo perd 10,8 % de ses paquets à la pointe et attend plus d'une seconde.
+2. **Avec un agent** (réactif ou ML), plus aucune perte ; le best-effort paie, comme prévu.
+3. **Le ML anticipe** : il augmente la vidéo **avant** que la file se remplisse, d'où un délai **3,5 fois plus bas**
+   que la règle réactive.
+
+La figure seconde par seconde est dans [`ml/figures/essais.png`](ml/figures/essais.png).
+
+### Le modèle
+
+30 journées de trafic simulées (≈ 5 000 exemples) ; entrée = demande des 10 dernières secondes, sortie = demande
+5 s plus tard. Erreur moyenne de la prévision (Mbit/s), toujours testée sur une journée jamais vue :
+
+| Méthode | Total | Montée | Descente |
+|---|---|---|---|
+| naïve (« rien ne change ») | 0,55 | 1,36 | 1,52 |
+| tendance (prolonger la droite) | 0,42 | 0,66 | 0,80 |
+| régression linéaire | 0,40 | 0,55 | 0,65 |
+| **Random Forest** | **0,25** | **0,42** | **0,46** |
+
+Mesurer la demande avant le goulot a divisé l'erreur par 2,7 (0,68 → 0,25).
+
+**Limites** : un seul type de journée (montée, pointe, descente) ; quand la vidéo demande plus que ce que le
+goulot peut lui donner (~8,3 Mbit/s sur le fil contre 7,5 garantis au maximum), le délai monte dans tous les modes.
+
+**Lancer** (Ryu lancé, sans sudo) : `.venv/bin/python -B ml/agent.py --mode ml`, puis
+`sudo python3 topo.py ml5g <nom> 1 100`. Comparer : `.venv/bin/python -B ml/comparer.py 100`, puis
+`.venv/bin/python -B ml/figure_comparaison.py`. Détails dans [AVANCEMENT.md](AVANCEMENT.md) (phases 11 et 12).
 
 ## Fichiers
 
@@ -129,7 +187,8 @@ file) : le trafic n'est pas coupé. Les changements restent en mémoire, `slices
 | `slices_refus.json` | Exemple de configuration refusée (minimums 11,5 > 10 Mbit/s) |
 | `AVANCEMENT.md` | Suivi du projet : phases, résultats, analyses, limites |
 | `resultats.txt` | Sorties brutes de toutes les mesures |
-| `test_*.py` | 227 tests sans sudo |
+| `test_*.py` | 236 tests sans sudo |
+| `ml/` | Partie ML : trafic (`trafic.py`, `journee.py`), collecte, modèle (`modele.py`, `entrainer.py`), agent, comparaison, figures |
 | `topo_v1.py`, `slices_v1.json`, `slicing_v1.py`, `qos.sh`, `run_demo.sh`, `rapport.py`, `rapport.md` | Partie 1 (voir plus bas) |
 
 ## Tests (sans sudo)
@@ -139,7 +198,7 @@ for t in test_slices test_step2 test_phase5 test_phase6 test_phase7 test_phase8 
     python3 -B $t.py | tail -1
 done
 ```
-227 tests : 12 + 15 + 38 + 13 + 59 + 24 + 39 (API) + 27 (tableau de bord), tous réussis.
+236 tests : 12 + 15 + 38 + 13 + 59 + 24 + 39 (API) + 36 (tableau de bord), tous réussis.
 L'option `-B` évite d'écrire dans `__pycache__` (qui appartient à root après un lancement avec sudo).
 
 ## Partie 1 (première version, sans la 5G)
