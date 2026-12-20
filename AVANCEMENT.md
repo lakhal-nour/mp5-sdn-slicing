@@ -718,6 +718,16 @@ a moins de 2 s).
   existe, sinon l'ancienne (anciennes journées toujours lisibles). Légende du tableau de bord mise à jour.
 - Petit défaut connu : les octets reçus de upf1 comprennent aussi le peu de trafic montant de upf1 vers srv.
 - Tests : +3 dans test_dashboard.py (36), +5 collecte (23), +2 agent (35). Ryu démarre sans erreur.
+- Essai réel (journée 1, `ml/runs/test_entree`, slicing statique sans agent, Firefox fermé) : nouvelle mesure
+  présente toutes les secondes (180/180). Écart moyen avec la vraie demande (Mbit/s, décalage de 1 s) :
+
+  | Mesure | calme | montée | pointe | descente |
+  |---|---|---|---|---|
+  | ancienne (q0 + rejets) | 0,02 | 0,40 | 0,05 | 0,41 |
+  | **nouvelle (entrée de s4)** | 0,03 | **0,10** | 0,04 | **0,12** |
+
+  4 fois plus juste pendant la montée et la descente. Pertes vidéo à la pointe 18,6 % : normal, pas d'agent
+  (même chiffre qu'à l'étape 1, 18,3 %). Délai au calme 28 ms : VM calme sans Firefox.
 - **Le modèle actuel a été entraîné sur l'ancienne mesure** : il faut refaire la collecte (30 journées, ce qui
   fait aussi l'étape 2 « plus de données ») puis réentraîner avant de juger.
 
