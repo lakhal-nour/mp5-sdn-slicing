@@ -748,7 +748,19 @@ a moins de 2 s).
 - La forêt reste la meilleure méthode (naïve 0,55, tendance 0,42, linéaire 0,40).
 - Entrées utilisées : valeur actuelle 84 %, pente sur 5 s 15 %.
 - Ce qui reste (≈ 0,4 en montée) : surtout le hasard du trafic (début de montée tiré au sort).
-- À faire : refaire les essais statique / réactif / ML (journée 100) avec ce modèle, Firefox fermé.
+- Essais refaits (journée 100, Firefox fermé, Ryu relancé avant chaque essai, nouvelle mesure + nouveau modèle) :
+
+  | Mode | pertes vidéo pointe | descente | total | délai vidéo pointe | délai transition | robot | best-effort calme/pointe |
+  |---|---|---|---|---|---|---|---|
+  | statique | 10,8 % | 3,7 % | 5,7 % | 1 567 ms | 831 ms | 0 % | 3,0 / 1,2 Mbit/s |
+  | réactif | 0,0 % | 0,0 % | 0,0 % | 234 ms | 62 ms | 0 % | 2,92 / 0,22 Mbit/s |
+  | **ML** | **0,0 %** | **0,0 %** | **0,0 %** | **67 ms** | **43 ms** | 0 % | 3,0 / 0,23 Mbit/s |
+
+  **Le résultat d'hier se répète** (60 / 191 ms hier, 67 / 234 ms aujourd'hui) : 2e essai, même conclusion,
+  délai de la vidéo à la pointe **3,5 fois plus bas avec le ML** qu'avec la règle réactive. Le nouveau modèle,
+  plus précis, ne baisse pas davantage ce délai : le modèle d'hier prévoyait déjà la pointe assez tôt, et le délai
+  restant vient de la pointe elle-même (~8,3 Mbit/s sur le fil, au-dessus des 7,5 garantis au maximum).
+  Figure : `ml/figures/essais.png`.
 
 ## Comment relancer
 
