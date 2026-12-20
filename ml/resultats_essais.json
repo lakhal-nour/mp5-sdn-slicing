@@ -1,0 +1,68 @@
+{
+  "graine": 100,
+  "essais": {
+    "statique": {
+      "pertes_embb": {
+        "calme": 0.0,
+        "montee": 0.0,
+        "pointe": 10.8,
+        "descente": 3.7,
+        "total": 5.7
+      },
+      "delai_embb_ms": {
+        "calme": 27.4,
+        "montee": 29.799999999999997,
+        "pointe": 1567.3,
+        "descente": 686.1
+      },
+      "delai_embb_transition_ms": 830.85,
+      "delai_embb_transition_max_ms": 1567.5,
+      "pertes_urllc": 0.0,
+      "delai_urllc_ms": 12.05,
+      "best_effort_mbps_calme": 3.0,
+      "best_effort_mbps_pointe": 1.2
+    },
+    "reactif": {
+      "pertes_embb": {
+        "calme": 0.0,
+        "montee": 0.0,
+        "pointe": 0.0,
+        "descente": 0.0,
+        "total": 0.0
+      },
+      "delai_embb_ms": {
+        "calme": 27.6,
+        "montee": 29.45,
+        "pointe": 233.64999999999998,
+        "descente": 30.05
+      },
+      "delai_embb_transition_ms": 61.9,
+      "delai_embb_transition_max_ms": 85.3,
+      "pertes_urllc": 0.0,
+      "delai_urllc_ms": 12.3,
+      "best_effort_mbps_calme": 2.92,
+      "best_effort_mbps_pointe": 0.22
+    },
+    "ml": {
+      "pertes_embb": {
+        "calme": 0.0,
+        "montee": 0.0,
+        "pointe": 0.0,
+        "descente": 0.0,
+        "total": 0.0
+      },
+      "delai_embb_ms": {
+        "calme": 27.9,
+        "montee": 29.9,
+        "pointe": 66.75,
+        "descente": 29.1
+      },
+      "delai_embb_transition_ms": 42.7,
+      "delai_embb_transition_max_ms": 68.4,
+      "pertes_urllc": 0.0,
+      "delai_urllc_ms": 12.4,
+      "best_effort_mbps_calme": 3.0,
+      "best_effort_mbps_pointe": 0.23
+    }
+  }
+}

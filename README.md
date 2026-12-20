@@ -166,6 +166,31 @@ Mesurer la demande avant le goulot a divisé l'erreur par 2,7 (0,68 → 0,25).
 **Limites** : un seul type de journée (montée, pointe, descente) ; quand la vidéo demande plus que ce que le
 goulot peut lui donner (~8,3 Mbit/s sur le fil contre 7,5 garantis au maximum), le délai monte dans tous les modes.
 
+**Données et résultats dans le dépôt** (pour relire ou refaire sans relancer Mininet) :
+
+| Chemin | Contenu |
+|---|---|
+| `ml/runs/collecte2/j1` … `j30` | Mesures brutes des 30 journées d'entraînement (profil voulu, `stats.csv` de Ryu, envoyés / reçus) |
+| `ml/donnees/exemples_collecte2.csv` | Le dataset : 4 980 exemples (10 mesures → demande 5 s plus tard) |
+| `ml/resultats_modele.json` | Erreurs des 4 méthodes, importance des entrées |
+| `ml/runs/essai_statique`, `essai_reactif`, `essai_ml` | Mesures brutes des 3 essais de la journée 100 |
+| `ml/resultats_essais.json` | Le tableau de comparaison (lu par `figure_comparaison.py`) |
+
+Le modèle (`ml/modele_foret.pkl`, 7 Mo) n'est pas dans le dépôt : il se recrée à l'identique (graine fixe) en
+environ 1 min.
+
+**Refaire à partir des données du dépôt** (sans Mininet ni sudo) :
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements-ml.txt
+python3 -B ml/collecte.py ml/runs/collecte2                              # dataset depuis les mesures brutes
+.venv/bin/python -B ml/entrainer.py ml/donnees/exemples_collecte2.csv     # tableau d'erreurs + modèle + figures
+.venv/bin/python -B ml/comparer.py 100 && .venv/bin/python -B ml/figure_comparaison.py   # tableau + figure des essais
+```
+
+**Tout refaire avec Mininet** (5G, Ryu lancé avec `SLICING=1`, Firefox fermé) : collecte
+`sudo python3 topo.py ml5g collecte2 30 1`, puis pour chaque mode (Ryu relancé à chaque fois)
+`.venv/bin/python -B ml/agent.py --mode statique|reactif|ml` et `sudo python3 topo.py ml5g essai_<mode> 1 100`.
+
 **Lancer** (Ryu lancé, sans sudo) : `.venv/bin/python -B ml/agent.py --mode ml`, puis
 `sudo python3 topo.py ml5g <nom> 1 100`. Comparer : `.venv/bin/python -B ml/comparer.py 100`, puis
 `.venv/bin/python -B ml/figure_comparaison.py`. Détails dans [AVANCEMENT.md](AVANCEMENT.md) (phases 11 et 12).
@@ -188,6 +213,7 @@ goulot peut lui donner (~8,3 Mbit/s sur le fil contre 7,5 garantis au maximum), 
 | `AVANCEMENT.md` | Suivi du projet : phases, résultats, analyses, limites |
 | `resultats.txt` | Sorties brutes de toutes les mesures |
 | `test_*.py` | 236 tests sans sudo |
+| `requirements-ml.txt` | Bibliothèques Python de la partie ML (versions exactes) |
 | `ml/` | Partie ML : trafic (`trafic.py`, `journee.py`), collecte, modèle (`modele.py`, `entrainer.py`), agent, comparaison, figures |
 | `topo_v1.py`, `slices_v1.json`, `slicing_v1.py`, `qos.sh`, `run_demo.sh`, `rapport.py`, `rapport.md` | Partie 1 (voir plus bas) |
 

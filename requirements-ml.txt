@@ -1,0 +1,7 @@
+# Partie ML (agent, entrainement, figures) : versions utilisees pour les resultats du README
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements-ml.txt
+scikit-learn==1.10.0
+numpy==2.5.5
+scipy==1.18.1
+joblib==1.6.0
+matplotlib==3.11.2
