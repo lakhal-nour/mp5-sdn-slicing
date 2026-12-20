@@ -194,6 +194,19 @@ def bottleneck(cfg):
     return switch_number(b["switch"]), b["port"]
 
 
+def entry_ports(cfg):
+    """{file: (numero du switch, port)} pour chaque slice reconnue par l'IP d'un hote
+    (ex. embb -> port de upf1 sur s4). Ce qui ENTRE par ce port, c'est la demande de la
+    slice AVANT le goulot : on la voit meme quand la file de s1 la retient ou la rejette."""
+    hosts = hosts_by_ip(cfg)
+    out = {}
+    for s in cfg["slices"]:
+        h = hosts.get(s.get("match", {}).get("ip"))
+        if h is not None:
+            out[s["queue"]] = (h["sw"], h["port"])
+    return out
+
+
 def ue_routes(cfg):
     """[(plage des UE, IP de l'hôte qui la sert)] d'après les slices.
     Slicing.py les garde au démarrage : une slice supprimée par l'API

@@ -67,7 +67,7 @@ class Collecteur(threading.Thread):
 # ----------------------------------------------------------------------
 def par_seconde(points, t0, duree):
     """Points de /stats -> une ligne par seconde s (0..duree-1) depuis t0 :
-    {s, mbps_q0..q4, drops_q0..q4}. Plusieurs points dans la meme seconde : moyenne.
+    {s, mbps_q0..q4, drops_q0..q4, entree_q0..q4}. Plusieurs points dans la meme seconde : moyenne.
     Seconde sans point : valeurs reprises de la seconde precedente (ou 0)."""
     cases = {}
     for p in points:
@@ -83,9 +83,14 @@ def par_seconde(points, t0, duree):
                 for cle in ("mbps", "drops"):
                     vals = [float(p[cle].get(str(q), p[cle].get(q, 0)) or 0) for p in ps]
                     l["%s_q%d" % (cle, q)] = round(sum(vals) / len(vals), 3)
+                # demande mesuree avant le goulot (entree de s4) : "" si Ryu ne l'a pas donnee
+                vals = [float(p["demand"].get(str(q), p["demand"].get(q)))
+                        for p in ps if p.get("demand") and p["demand"].get(str(q), p["demand"].get(q)) is not None]
+                l["entree_q%d" % q] = round(sum(vals) / len(vals), 3) if vals else ""
         else:
             l = dict(prec) if prec else dict({"s": s}, **{"%s_q%d" % (c, q): 0.0
-                                                         for q in range(FILES) for c in ("mbps", "drops")})
+                                                         for q in range(FILES) for c in ("mbps", "drops")},
+                                             **{"entree_q%d" % q: "" for q in range(FILES)})
             l["s"] = s
         lignes.append(l)
         prec = l
@@ -93,7 +98,13 @@ def par_seconde(points, t0, duree):
 
 
 def demande_estimee(ligne, q=0, octets=OCTETS_FIL_EMBB):
-    """Ce que la slice a voulu envoyer sur le fil = debit passe + paquets rejetes (Mbit/s)."""
+    """Ce que la slice a voulu envoyer sur le fil (Mbit/s).
+    Mesure a l'entree de s4 (avant le goulot) si elle existe ; sinon, comme avant :
+    debit sorti de la file + paquets rejetes (mais les paquets qui ATTENDENT dans la file
+    n'y sont pas : pendant une montee, cette ancienne mesure voit moins que la vraie demande)."""
+    entree = ligne.get("entree_q%d" % q)
+    if entree not in (None, ""):
+        return float(entree)
     return ligne["mbps_q%d" % q] + ligne["drops_q%d" % q] * octets * 8 / 1e6
 
 
@@ -131,7 +142,8 @@ def ecrire_csv(chemin, lignes):
 
 def lire_stats(chemin):
     with open(chemin) as f:
-        return [{k: (int(v) if k == "s" else float(v)) for k, v in r.items()} for r in csv.DictReader(f)]
+        return [{k: (int(v) if k == "s" else ("" if v == "" else float(v))) for k, v in r.items()}
+                for r in csv.DictReader(f)]
 
 
 def exemples_du_dossier(base):

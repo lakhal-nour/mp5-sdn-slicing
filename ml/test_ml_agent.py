@@ -83,6 +83,10 @@ check("montee puis descente sans depasser 10", rejoue(depart, haut) and rejoue(h
 pt = {"t": 1, "mbps": {"0": 7.0, "4": 1.2}, "drops": {"0": 100.0}}
 check("demande estimee = 7 + 100 x 1386 x 8", abs(agent.demande_estimee(pt) - (7 + 100 * 1386 * 8 / 1e6)) < 1e-9)
 check("file absente -> 0", agent.demande_estimee({"mbps": {}, "drops": {}}, q=3) == 0)
+check("entree de s4 donnee par Ryu -> prioritaire (8,6)",
+      agent.demande_estimee(dict(pt, demand={"0": 8.6, "2": 0.5})) == 8.6)
+check("entree sans la file 0 -> debit + rejets", abs(agent.demande_estimee(dict(pt, demand={"2": 0.5}))
+                                                     - (7 + 100 * 1386 * 8 / 1e6)) < 1e-9)
 
 # --- Decideur -----------------------------------------------------------------------------
 calme, monte = [2.0] * 10, [2, 2, 2, 2, 3, 4, 5, 6, 7, 8]

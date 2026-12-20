@@ -106,7 +106,12 @@ def ordre(actuel, nouveau):
 
 
 def demande_estimee(point, q=0):
-    """Point de l'historique de /stats -> demande de la file q sur le fil (Mbit/s)."""
+    """Point de l'historique de /stats -> demande de la slice q sur le fil (Mbit/s).
+    Mesure a l'entree de s4 (avant le goulot) si Ryu la donne, sinon debit de la file + rejets
+    (comme ml/collecte.py : le modele voit la meme chose a l'entrainement et dans l'agent)."""
+    e = point.get("demand") or {}
+    if e.get(str(q), e.get(q)) is not None:
+        return float(e.get(str(q), e.get(q)))
     m = point.get("mbps", {})
     d = point.get("drops", {})
     mbps = float(m.get(str(q), m.get(q, 0)) or 0)

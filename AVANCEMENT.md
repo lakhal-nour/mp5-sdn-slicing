@@ -702,6 +702,25 @@ Si l'agent n'est pas lancé, la carte l'indique et le reste du tableau de bord m
 Vérifié sans Mininet (faux Ryu + faux agent, capture Firefox) ; **reste à voir dans Mininet avec le vrai agent.**
 `test_dashboard.py` : 6 tests de plus (33).
 
+### Phase 12 – Précision du modèle, étape 1 : mesurer la demande avant le goulot (2026-12-20)
+**Constat** (12 journées de collecte) : la demande vue par Ryu (débit sorti de la file q0 + rejets) s'écarte du
+vrai débit envoyé de 0,13 à 0,33 Mbit/s au calme, et bien plus pendant la montée. Cause : Ryu ne voit que ce qui
+**sort** de la file ; les paquets qui **attendent** dedans sont invisibles. Le modèle apprenait donc sur une
+mesure fausse. Une erreur de 0 reste impossible (début de montée et bruit tirés au hasard), mais cette part-là
+peut disparaître.
+
+**Changement** : chaque seconde, Ryu demande aussi à s4 ses compteurs de ports (OpenFlow « port stats ») et
+calcule les octets **reçus depuis l'hôte de chaque slice** (upf1 pour embb, port 4) : c'est la demande avant le
+goulot. Elle est ajoutée à chaque point de `GET /stats` (`"demand": {file: Mbit/s}`, seulement si la mesure de s4
+a moins de 2 s).
+- `slice_config.entry_ports()` : file → (switch, port) d'après l'IP de chaque slice (embb, urllc, mmtc, control).
+- `ml/collecte.py` (colonnes `entree_q0..q4` dans `stats.csv`) et `ml/agent.py` utilisent cette mesure si elle
+  existe, sinon l'ancienne (anciennes journées toujours lisibles). Légende du tableau de bord mise à jour.
+- Petit défaut connu : les octets reçus de upf1 comprennent aussi le peu de trafic montant de upf1 vers srv.
+- Tests : +3 dans test_dashboard.py (36), +5 collecte (23), +2 agent (35). Ryu démarre sans erreur.
+- **Le modèle actuel a été entraîné sur l'ancienne mesure** : il faut refaire la collecte (30 journées, ce qui
+  fait aussi l'étape 2 « plus de données ») puis réentraîner avant de juger.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).

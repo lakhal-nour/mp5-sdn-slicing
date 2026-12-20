@@ -52,6 +52,14 @@ check("slicing.py : chemins oubliés après une panne (recalculés au paquet sui
 check("slicing.py : chemin écrit depuis s1 (s1-s3-s4, même pour s4 -> s1)",
       "path if path[0] < path[-1] else path[::-1]" in src)
 check("slicing.py : /stats renvoie les chemins", '"slice_paths": self.slice_paths' in src)
+check("slicing.py : demande avant le goulot (port stats de s4, octets recus)",
+      "OFPPortStatsRequest" in src and "EventOFPPortStatsReply" in src and ".rx_bytes" in src)
+check("slicing.py : demande ajoutee au point seulement si recente", 'point["demand"] = dict(self.demand)' in src
+      and "point[\"t\"] - self.demand_t < 2 * STATS_PERIOD" in src)
+import slice_config  # noqa: E402
+_cfg = slice_config.load("slices.json")
+check("ports d'entree : embb par upf1 (s4 port 4), urllc upf2, mmtc upf3, control cp ; pas best-effort",
+      slice_config.entry_ports(_cfg) == {0: (4, 4), 1: (4, 5), 2: (4, 6), 3: (4, 7)})
 
 # ---------------------------------------------------------------- page
 page = open("dashboard.html").read()

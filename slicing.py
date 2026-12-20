@@ -110,6 +110,10 @@ class SlicingController(app_manager.RyuApp):
         # Tableau de bord : noms des files au demarrage (une slice supprimee garde sa file)
         self.queue_names = {s["queue"]: s["id"] for s in self.cfg["slices"]}
         self.rates = queue_stats.QueueRates()
+        # Demande AVANT le goulot : octets recus par s4 depuis l'hote de chaque slice (upf1 pour embb)
+        self.entry_ports = slice_config.entry_ports(self.cfg)
+        self.entry_rates = queue_stats.QueueRates()
+        self.demand, self.demand_t = {}, 0.0
         self.history = collections.deque(maxlen=HISTORY)
         self.journal = collections.deque(maxlen=30)   # (pas "events" : nom deja utilise par Ryu)
         kwargs["wsgi"].register(SliceApi, {"ctrl": self})
@@ -402,12 +406,16 @@ class SlicingController(app_manager.RyuApp):
         self.journal.append({"t": round(time.time(), 3), "kind": kind, "text": text})
 
     def poll_stats(self):
-        """Chaque seconde : demander a s1 les compteurs des files du port goulot."""
+        """Chaque seconde : compteurs des files du goulot (s1) et des ports d'entree (s4)."""
         while True:
             dp = self.datapaths.get(self.qos_sw)
             if dp is not None:
                 ofp, parser = dp.ofproto, dp.ofproto_parser
                 dp.send_msg(parser.OFPQueueStatsRequest(dp, 0, self.qos_port, ofp.OFPQ_ALL))
+            for sw in sorted({sw for sw, _ in self.entry_ports.values()}):
+                dp = self.datapaths.get(sw)
+                if dp is not None:
+                    dp.send_msg(dp.ofproto_parser.OFPPortStatsRequest(dp, 0, dp.ofproto.OFPP_ANY))
             hub.sleep(STATS_PERIOD)
 
     @set_ev_cls(ofp_event.EventOFPQueueStatsReply, MAIN_DISPATCHER)
@@ -416,7 +424,20 @@ class SlicingController(app_manager.RyuApp):
                     for st in ev.msg.body if st.port_no == self.qos_port}
         point = self.rates.update(counters, time.time())
         if point is not None:
+            # demande avant le goulot, si la mesure de s4 est recente (sinon absente du point)
+            if self.demand and point["t"] - self.demand_t < 2 * STATS_PERIOD:
+                point["demand"] = dict(self.demand)
             self.history.append(point)
+
+    @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
+    def on_port_stats(self, ev):
+        ports = {st.port_no: st for st in ev.msg.body}
+        counters = {q: (ports[port].rx_bytes, ports[port].rx_dropped)
+                    for q, (sw, port) in self.entry_ports.items()
+                    if sw == ev.msg.datapath.id and port in ports}
+        point = self.entry_rates.update(counters, time.time())
+        if point is not None:
+            self.demand, self.demand_t = point["mbps"], point["t"]
 
     def api_stats(self):
         links = sorted({tuple(sorted(l)) for l in PORT_LINK.values()})

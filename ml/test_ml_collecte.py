@@ -46,6 +46,20 @@ check("demande estimee sans rejet = debit", collecte.demande_estimee(ls[0]) == 2
 d = collecte.demande_estimee(ls[3])        # 7 + 100 paquets/s x 1386 o x 8
 check("demande estimee avec rejets : 7 + 1,11 Mbit/s", abs(d - (7 + 100 * 1386 * 8 / 1e6)) < 1e-9)
 
+# Demande mesuree a l'entree de s4 (avant le goulot), si Ryu la donne
+pe = [dict(point(t0 + 0.2, 6.0, 0.0), demand={"0": 8.5}), dict(point(t0 + 0.7, 6.0, 0.0), demand={"0": 8.7}),
+      point(t0 + 1.5, 6.0, 0.0)]
+le = collecte.par_seconde(pe, t0, 3)
+check("entree : moyenne des points de la seconde (8,6)", le[0]["entree_q0"] == 8.6)
+check("entree : prioritaire sur debit + rejets", collecte.demande_estimee(le[0]) == 8.6)
+check("entree absente -> vide, et on revient a debit + rejets",
+      le[1]["entree_q0"] == "" and collecte.demande_estimee(le[1]) == 6.0)
+check("entree : file sans mesure -> vide", le[0]["entree_q4"] == "")
+fic = os.path.join(tempfile.mkdtemp(), "stats.csv")
+collecte.ecrire_csv(fic, le)
+relu = collecte.lire_stats(fic)
+check("entree : relue depuis le CSV (vide garde vide)", relu[0]["entree_q0"] == 8.6 and relu[1]["entree_q0"] == "")
+
 # Exemples : fenetre 10 s, horizon 5 s
 duree = 30
 stats = [dict({"s": s}, **{"%s_q%d" % (c, q): 0.0 for q in range(5) for c in ("mbps", "drops")})
