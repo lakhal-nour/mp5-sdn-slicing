@@ -761,6 +761,8 @@ a moins de 2 s).
   plus précis, ne baisse pas davantage ce délai : le modèle d'hier prévoyait déjà la pointe assez tôt, et le délai
   restant vient de la pointe elle-même (~8,3 Mbit/s sur le fil, au-dessus des 7,5 garantis au maximum).
   Figure : `ml/figures/essais.png`.
+  Figure de synthèse pour le rapport (barres + tableau) : `ml/figures/comparaison_essais.png`, créée par
+  `.venv/bin/python -B ml/figure_comparaison.py` (lit `ml/resultats_essais.json`).
 
 ## Comment relancer
 
