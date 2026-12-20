@@ -7,3 +7,5 @@ ml/runs/
 .venv/
 ml/modele_foret.pkl
 ml/journaux/
+ml/modele_foret_ancien.pkl
+ml/donnees/exemples_collecte2.csv

@@ -731,6 +731,25 @@ a moins de 2 s).
 - **Le modèle actuel a été entraîné sur l'ancienne mesure** : il faut refaire la collecte (30 journées, ce qui
   fait aussi l'étape 2 « plus de données ») puis réentraîner avant de juger.
 
+### Phase 12 – étape 2 : collecte de 30 journées et réentraînement (2026-12-20)
+`sudo python3 topo.py ml5g collecte2 30 1` (graines 1 à 30, Firefox fermé), puis `ml/collecte.py` et
+`ml/entrainer.py ml/donnees/exemples_collecte2.csv` (4 980 exemples). Ancien modèle gardé :
+`ml/modele_foret_ancien.pkl`. Erreur de la prévision à 5 s, validation croisée par journée (Mbit/s) :
+
+| Random Forest | total | calme | montée | pointe | descente | sous-estim. montée |
+|---|---|---|---|---|---|---|
+| avant (ancienne mesure, 12 journées) | 0,68 | 0,40 | 1,18 | 0,55 | 1,16 | 0,95 |
+| nouvelle mesure, 12 journées (1-12) | 0,28 | 0,18 | 0,46 | 0,25 | 0,45 | – |
+| nouvelle mesure, 20 journées (1-20) | 0,27 | 0,16 | 0,42 | 0,22 | 0,49 | – |
+| **nouvelle mesure, 30 journées** | **0,25** | **0,15** | **0,42** | **0,20** | **0,46** | **0,32** |
+
+- Erreur divisée par 2,7. **Presque tout vient de la nouvelle mesure** (0,68 → 0,28 à nombre de journées égal) ;
+  passer de 12 à 30 journées n'apporte que 0,28 → 0,25. Inutile de collecter encore plus.
+- La forêt reste la meilleure méthode (naïve 0,55, tendance 0,42, linéaire 0,40).
+- Entrées utilisées : valeur actuelle 84 %, pente sur 5 s 15 %.
+- Ce qui reste (≈ 0,4 en montée) : surtout le hasard du trafic (début de montée tiré au sort).
+- À faire : refaire les essais statique / réactif / ML (journée 100) avec ce modèle, Firefox fermé.
+
 ## Comment relancer
 
 Partie 1 : `sudo ./run_demo.sh` (topo_v1.py + slices_v1.json, mesures avec et sans slicing).
