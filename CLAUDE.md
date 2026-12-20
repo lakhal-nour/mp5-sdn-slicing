@@ -34,7 +34,7 @@ Ne jamais lancer `sudo mn -c` après Ryu (il tue ryu-manager). Partie 1 : `sudo 
   liens, journal. Ne pas nommer un attribut `self.events` (réservé par Ryu).
 - lancer_5g.py : 5G dans Mininet (MongoDB/abonnés/cœur dans cp, ogstun + UPF, gNB + 22 UE), mesures, test de panne
 - 5g/gen_5g_configs.py → 5g/cp, upf, ran, add_subscribers.sh ; 5g/PHASE3.md ; 5g/run/ (db + logs, non commité)
-- Tests (sans sudo, 227) : test_slices.py, test_step2.py, test_phase5.py … test_phase8.py, test_api.py, test_dashboard.py
+- Tests (sans sudo, 233) : test_slices.py, test_step2.py, test_phase5.py … test_phase8.py, test_api.py, test_dashboard.py
 
 ## Principe de la partie 2
 - Open5GS décide QUI est dans quelle slice (abonnement, S-NSSAI) et choisit l'UPF (par DNN).

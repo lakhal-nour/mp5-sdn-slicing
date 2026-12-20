@@ -67,5 +67,14 @@ check("page : deux graphes (débit et rejets) avec le même code",
 check("page : colonne chemin actuel avec mention SECOURS", "(SECOURS)" in page and "slice_paths" in page)
 check("page : étiquettes gardées dans le cadre", "Math.max(m.h, Math.min(etiquettes[k].y, plafond))" in page)
 
+check("page : carte ML qui lit l'agent (port 8081, /ml/state)",
+      ":8081/ml" in page and 'ML_URL + "/state"' in page and 'id="graphe-ml"' in page)
+check("page : prévision tracée à l'instant visé (t + horizon)", "[p.t + hz, p.prevision]" in page)
+check("page : boutons de mode (POST /ml/mode)", 'ML_URL + "/mode", {method: "POST"' in page)
+check("page : agent absent signalé sans casser le reste", "ml = null;" in page and "non lancé" in page)
+check("page : décisions de l'agent échappées", "esc(x.texte)" in page)
+agent = open("ml/agent.py").read()
+check("agent : CORS pour le tableau de bord", "Access-Control-Allow-Origin" in agent)
+
 print(f"\n{ok} réussis, {fail} échoués")
 raise SystemExit(1 if fail else 0)

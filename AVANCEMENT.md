@@ -688,8 +688,19 @@ la détection d'anomalies serait le meilleur ajout s'il reste du temps.
   s'applique, comme dans un vrai réseau où changer une slice prend des secondes) et comparaison réactif / ML
   pour chaque délai → montrer le cas où le ML évite des pertes que le réactif ne peut pas éviter.
 - B : refaire statique / réactif / ML sur les graines 101 et 102 (résultat qui se répète).
-- C : courbe « demande réelle / prévision ML » en direct dans le tableau de bord (démo).
+- C ✅ : courbe « demande réelle / prévision ML » en direct dans le tableau de bord (voir plus bas).
 - D : partie ML du rapport (but, modèle, essais, limites).
+
+### Phase 11 C – Carte « Agent ML » dans le tableau de bord (2026-12-20)
+Nouvelle carte sous les deux graphes (`dashboard.html`), qui lit `GET http://127.0.0.1:8081/ml/state` chaque seconde :
+- **demande réelle** de la vidéo (débit q0 + rejets, trait plein) ;
+- **prévision ML** en pointillés, tracée **à l'instant qu'elle vise** (t + 5 s) : la courbe déborde dans une
+  zone grisée « +5 s » à droite, on voit le modèle annoncer la pointe avant qu'elle arrive ;
+- **minimum garanti à embb** (en escalier) : ce que l'agent a vraiment demandé à Ryu ;
+- boutons **statique / reactif / ml** (`POST /ml/mode`), erreur moyenne de prévision sur 30 s, 6 dernières décisions.
+Si l'agent n'est pas lancé, la carte l'indique et le reste du tableau de bord marche comme avant.
+Vérifié sans Mininet (faux Ryu + faux agent, capture Firefox) ; **reste à voir dans Mininet avec le vrai agent.**
+`test_dashboard.py` : 6 tests de plus (33).
 
 ## Comment relancer
 

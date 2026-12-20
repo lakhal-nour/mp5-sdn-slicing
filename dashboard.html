@@ -118,6 +118,13 @@ ul { list-style: none; margin: 8px 0 16px; padding: 0; }
 .badge.refus, .badge.panne { color: var(--critical); }
 .badge.retour { color: var(--good-text); }
 .discret { color: var(--ink-2); }
+.ml-modes { display: flex; gap: 6px; align-items: center; }
+.ml-modes button.actif { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+svg .serie.pointille { stroke-dasharray: 5 4; }
+svg .futur { fill: var(--grid); opacity: 0.5; }
+.ml-decisions { max-height: 120px; overflow: auto; margin: 8px 0 0; }
+.ml-decisions li { padding: 3px 0; border-bottom: 1px solid var(--grid); font-size: 12px; }
+.ml-decisions li.refus { color: var(--critical); }
 </style>
 </head>
 <body>
@@ -146,6 +153,20 @@ ul { list-style: none; margin: 8px 0 16px; padding: 0; }
       <span class="discret">Avec slicing : seul le best-effort devrait en avoir.</span>
     </div>
     <div id="graphe-rejets" class="graphe petit"></div>
+  </section>
+
+  <section class="carte" id="carte-ml">
+    <div class="titre-carte">
+      <h2>Agent ML : demande de la vidéo (embb) et prévision</h2>
+      <div class="ml-modes" id="ml-modes"></div>
+    </div>
+    <div class="legende" id="legende-ml">
+      <span><i class="trait" style="background:var(--s0)"></i>demande réelle (débit q0 + rejets)</span>
+      <span><svg width="18" height="4"><line x1="0" y1="2" x2="18" y2="2" class="serie pointille" style="stroke:var(--s6)"/></svg>prévision ML (tracée à l'instant visé)</span>
+      <span><i class="trait" style="background:var(--s5)"></i>minimum garanti à embb</span>
+    </div>
+    <div id="graphe-ml" class="graphe petit"></div>
+    <ul id="ml-decisions" class="ml-decisions"></ul>
   </section>
 
   <div class="grille-bas">
@@ -432,6 +453,98 @@ function dessinerJournal() {
 window.addEventListener("resize", dessinerGraphes);
 rafraichir();
 setInterval(rafraichir, PERIODE);
+// ------------------------------------------------------------------ agent ML (ml/agent.py, port 8081)
+// L'agent est un programme à part : s'il n'est pas lancé, la carte le dit et le reste marche.
+const ML_URL = `http://${location.hostname || "127.0.0.1"}:8081/ml`;
+let ml = null;                 // dernière réponse de /ml/state (ou null)
+
+async function rafraichirML() {
+  try {
+    const r = await fetch(ML_URL + "/state", {cache: "no-store"});
+    ml = await r.json();
+  } catch (e) { ml = null; }
+  dessinerML();
+}
+
+function dessinerML() {
+  const boite = $("graphe-ml");
+  if (!ml) {
+    $("ml-modes").innerHTML = `<span class="pastille">Agent <b>non lancé</b></span>`;
+    $("ml-decisions").innerHTML = "";
+    boite.innerHTML = `<div class="vide">Agent ML non lancé : .venv/bin/python -B ml/agent.py --mode ml</div>`;
+    return;
+  }
+  const err = ml.erreur_30s === null ? "–" : nb(ml.erreur_30s) + " Mbit/s";
+  $("ml-modes").innerHTML = ml.modes.map(mo =>
+      `<button data-mode="${esc(mo)}"${mo === ml.mode ? ' class="actif"' : ""}>${esc(mo)}</button>`).join("") +
+    `<span class="pastille">Erreur moyenne de prévision (30 s) <b>${err}</b></span>`;
+  $("ml-decisions").innerHTML = ml.decisions.slice(-6).reverse().map(x =>
+    `<li class="${x.ok ? "" : "refus"}">${esc(x.heure)} [${esc(x.mode)}] ${esc(x.texte)}${x.ok ? "" : " → REFUSÉ"}</li>`).join("");
+
+  // axe du temps : même fenêtre que les autres graphes + l'horizon de prévision dans le futur
+  const H = 200, W = boite.clientWidth, hz = ml.horizon_s || 5;
+  const m = {g: 48, d: 190, h: 14, b: 28}, pw = W - m.g - m.d, ph = H - m.h - m.b;
+  const t0 = ml.historique.length ? ml.historique[ml.historique.length - 1].t : ml.t;
+  const pts = ml.historique.filter(p => t0 - p.t <= FENETRE);
+  const x = t => m.g + pw * (t - (t0 - FENETRE)) / (FENETRE + hz);
+  let maxi = 1;
+  pts.forEach(p => { maxi = Math.max(maxi, p.demande, p.prevision || 0, p.embb_min); });
+  const pas = pasRond(maxi), ymax = Math.ceil(maxi / pas) * pas;
+  const y = v => m.h + ph * (1 - v / ymax);
+
+  let s = `<svg width="${W}" height="${H}" role="img" aria-label="Demande réelle de la vidéo et prévision du modèle ML">`;
+  s += `<rect class="futur" x="${x(t0)}" y="${m.h}" width="${x(t0 + hz) - x(t0)}" height="${ph}"/>`;
+  for (let v = 0; v <= ymax + 1e-9; v += pas) {
+    s += `<line class="${v === 0 ? "base" : "grille"}" x1="${m.g}" x2="${m.g + pw}" y1="${y(v)}" y2="${y(v)}"/>`;
+    s += `<text class="axe" x="${m.g - 8}" y="${y(v) + 4}" text-anchor="end">${court(v)}</text>`;
+  }
+  for (const a of [120, 60, 0]) s += `<text class="axe" x="${x(t0 - a)}" y="${H - 8}" text-anchor="${a === 120 ? "start" : a === 0 ? "end" : "middle"}">${a ? "−" + a + " s" : "maintenant"}</text>`;
+  s += `<text class="axe" x="${(x(t0) + x(t0 + hz)) / 2}" y="${m.h + 12}" text-anchor="middle">+${hz} s</text>`;
+
+  // une série = liste de [t, v] ; coupée s'il manque des points
+  const serie = (liste, couleurVar, classe = "") => {
+    let c = "", tp = null;
+    liste.forEach(([t, v]) => { c += `${tp === null || t - tp > 2.5 ? "M" : "L"}${x(t).toFixed(1)},${y(v).toFixed(1)}`; tp = t; });
+    return c ? `<path class="serie ${classe}" d="${c}" style="stroke:var(${couleurVar})"/>` : "";
+  };
+  const dem = pts.map(p => [p.t, p.demande]);
+  const prev = pts.filter(p => p.prevision !== null).map(p => [p.t + hz, p.prevision]);
+  const mini = [];   // en escalier : le minimum change d'un coup
+  pts.forEach((p, k) => { if (k) mini.push([p.t, pts[k - 1].embb_min]); mini.push([p.t, p.embb_min]); });
+  s += serie(mini, "--s5") + serie(dem, "--s0") + serie(prev, "--s6", "pointille");
+
+  const fin = [];
+  if (dem.length) fin.push({v: dem[dem.length - 1][1], c: "--s0", t: "demande " + nb(dem[dem.length - 1][1])});
+  if (prev.length) fin.push({v: prev[prev.length - 1][1], c: "--s6", t: `prévue dans ${hz} s ` + nb(prev[prev.length - 1][1])});
+  if (pts.length) fin.push({v: pts[pts.length - 1].embb_min, c: "--s5", t: "minimum " + nb(pts[pts.length - 1].embb_min)});
+  fin.forEach(e => { e.y = y(e.v); });
+  fin.sort((a, b) => a.y - b.y);
+  for (let k = 1; k < fin.length; k++) fin[k].y = Math.max(fin[k].y, fin[k - 1].y + 16);
+  for (let k = fin.length - 1; k >= 0; k--)
+    fin[k].y = Math.max(m.h, Math.min(fin[k].y, k === fin.length - 1 ? m.h + ph : fin[k + 1].y - 16));
+  fin.forEach(e => {
+    s += `<circle cx="${m.g + pw + 14}" cy="${e.y}" r="4" style="fill:var(${e.c})"/>`;
+    s += `<text class="etiquette" x="${m.g + pw + 24}" y="${e.y + 4}">${esc(e.t)}</text>`;
+  });
+  s += `</svg>`;
+  if (pts.length < 2) s += `<div class="vide">Agent lancé, en attente des mesures de Ryu…</div>`;
+  else if (!prev.length) s += `<div class="vide">Pas encore de prévision (il faut 10 s de mesures, et le modèle chargé).</div>`;
+  boite.innerHTML = s;
+}
+
+$("ml-modes").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-mode]");
+  if (!b) return;
+  try {
+    await fetch(ML_URL + "/mode", {method: "POST", headers: {"Content-Type": "application/json"},
+                                   body: JSON.stringify({mode: b.dataset.mode})});
+  } catch (err) { /* agent arrêté : la carte le dira au prochain tour */ }
+  rafraichirML();
+});
+
+window.addEventListener("resize", dessinerML);
+rafraichirML();
+setInterval(rafraichirML, PERIODE);
 </script>
 </body>
 </html>
